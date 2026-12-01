@@ -8,6 +8,9 @@ clipper.yaml
 *.wav
 *.m4a
 
+# Benchmark work folder: prepared videos, transcripts and results (never commit)
+bench/.work/
+
 # Python
 __pycache__/
 *.py[cod]

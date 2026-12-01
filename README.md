@@ -288,8 +288,24 @@ Where things live: outputs in `./clips-output/`; the Python environment in
 claude plugin validate .
 agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/plugin.json)
 python3 tests/test_caches.py       # fast unit tests
+python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
+
+### Benchmarking moment selection
+
+`bench` scores moment selection against moments a human picked, so you can tell whether a
+change to selection made it better or worse:
+
+```
+python3 scripts/clipper_cli.py bench --ai heuristic --k 5
+python3 scripts/clipper_cli.py bench --ai groq --compare bench/.work/results-<time>.json
+python3 scripts/clipper_cli.py bench --ai file --moments-dir my-moments/   # moments.json made by Claude
+```
+
+It prints precision@k, recall@k, hook error and length compliance per case, writes
+`bench/.work/results-<time>.json`, and with `--compare` marks regressions. Two synthetic
+cases run offline; add real ones by hand. See [bench/README.md](bench/README.md).
 
 ## Community
 

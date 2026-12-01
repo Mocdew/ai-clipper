@@ -57,4 +57,5 @@ jobs:
           VPY=$(python3 -c "import sys; sys.path.insert(0, 'scripts'); import setup_env; print(setup_env.venv_python())")
           echo "venv python: $VPY"
           "$VPY" tests/test_caches.py
+          "$VPY" tests/test_bench.py
           "$VPY" tests/e2e_test.py --lite

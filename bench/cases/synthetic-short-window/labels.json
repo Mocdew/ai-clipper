@@ -1,0 +1,11 @@
+{
+  "source": "synthetic",
+  "synthetic": {"seconds": 180, "loud": [[145, 151]]},
+  "start": 100,
+  "end": 180,
+  "niche": "podcast",
+  "gold": [
+    {"start": 106.9, "end": 130.2, "hook_at": 106.93, "note": "'Nobody had ever told me the truth' -> made a million, lost it all, 'do you know how that feels?'"},
+    {"start": 141.7, "end": 164.8, "hook_at": 141.75, "note": "Loud laughing -> lied to my family -> 'worst decision of my life'"}
+  ]
+}
