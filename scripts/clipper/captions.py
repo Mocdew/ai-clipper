@@ -6,6 +6,17 @@ from pathlib import Path
 
 W, H = 1080, 1920
 
+# Bold inherits the shipped defaults, including the existing lite profile.
+CAPTION_PRESETS = {
+    "bold": {},
+    "minimal": {"font": "Arial", "font_size": 56, "bold": False, "uppercase": False,
+                "color": "#FFFFFF", "highlight_color": "#FFFFFF", "outline_color": "#000000",
+                "outline": 2, "shadow": 0, "words_per_line": 5, "karaoke": False},
+    "boxed": {"font": "Arial", "font_size": 64, "bold": True, "uppercase": False,
+              "color": "#FFFFFF", "highlight_color": "#FFE600", "outline_color": "#000000",
+              "outline": 10, "shadow": 0, "words_per_line": 4, "box": True},
+}
+
 
 def _ass_color(hex_rgb: str, alpha: int = 0) -> str:
     h = (hex_rgb or "#FFFFFF").lstrip("#")
@@ -53,8 +64,11 @@ def build_ass(words: list[dict], clip_start: float, clip_end: float, style: dict
     upper = bool(st.get("uppercase", True))
     base_c = _ass_color(st.get("color", "#FFFFFF"))
     hi_c = _ass_color(st.get("highlight_color", "#FFE600"))
-    out_c = _ass_color(st.get("outline_color", "#000000"))
-    back_c = _ass_color("#000000", 0x80)
+    boxed = bool(st.get("box", False))
+    border_style = 3 if boxed else 1
+    outline_color = st.get("outline_color", "#000000")
+    out_c = _ass_color(outline_color, 0x80 if boxed else 0)
+    back_c = _ass_color(outline_color if boxed else "#000000", 0x80)
     bold = -1 if st.get("bold", True) else 0
     font = st.get("font", "Arial")
     header = f"""[Script Info]
@@ -67,7 +81,7 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{font},{size},{base_c},{hi_c},{out_c},{back_c},{bold},0,0,0,100,100,0,0,1,{st.get('outline', 7)},{st.get('shadow', 2)},2,60,60,{margin_v},1
+Style: Cap,{font},{size},{base_c},{hi_c},{out_c},{back_c},{bold},0,0,0,100,100,0,0,{border_style},{st.get('outline', 7)},{st.get('shadow', 2)},2,60,60,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

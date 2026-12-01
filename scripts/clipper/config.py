@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from .captions import CAPTION_PRESETS
 from .util import ClipperError, slugify
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,11 @@ def deep_merge(base: dict, extra: dict) -> dict:
         else:
             out[k] = copy.deepcopy(v)
     return out
+
+
+def _caption_overrides(layer: dict) -> dict:
+    captions = layer.get("captions")
+    return captions if isinstance(captions, dict) else {}
 
 
 def _load_yaml(path: Path) -> dict:
@@ -77,6 +83,7 @@ def load_config(cwd: Path | None = None, campaign: str | None = None,
     profile = resolve_profile(requested)
     if profile["name"] == "lite":
         cfg = deep_merge(cfg, LITE_PRESET)
+    explicit_captions = _caption_overrides(user_cfg)
     cfg = deep_merge(cfg, user_cfg)
     cfg["_profile"] = profile
     cfg = apply_campaign(cfg, {})
@@ -87,9 +94,17 @@ def load_config(cwd: Path | None = None, campaign: str | None = None,
                                f"(create it with /ai-clipper:campaign {campaign}).")
         data = _load_yaml(path)
         data.setdefault("name", campaign)
+        explicit_captions = deep_merge(explicit_captions, _caption_overrides(data))
         cfg = apply_campaign(cfg, data)
     if overrides:
+        explicit_captions = deep_merge(explicit_captions, _caption_overrides(overrides))
         cfg = deep_merge(cfg, {k: v for k, v in overrides.items() if v is not None})
+    captions = cfg.get("captions")
+    if isinstance(captions, dict):
+        preset = captions.get("preset", "bold")
+        if not isinstance(preset, str) or preset not in CAPTION_PRESETS:
+            raise ClipperError(f"captions.preset must be bold, minimal or boxed (got {preset!r}).")
+        cfg["captions"] = deep_merge(deep_merge(captions, CAPTION_PRESETS[preset]), explicit_captions)
     if cfg.get("reframe") not in ("face", "blur", "split"):
         raise ClipperError(f"reframe must be face, blur or split (got {cfg.get('reframe')!r}).")
     if float(cfg["min_seconds"]) > float(cfg["max_seconds"]):
