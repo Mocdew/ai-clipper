@@ -345,7 +345,19 @@ def cmd_frame(a) -> int:
             cv2.putText(img, lab, (4, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
             cv2.putText(img, lab, (4, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
     out = f / "frame_grid.jpg"
-    cv2.imwrite(str(out), img)
+    # imencode+tofile instead of imwrite: imwrite silently fails on non-ASCII
+    # paths on Windows, and its return value was ignored, so a failed save
+    # printed "Saved ..." anyway.
+    ok, buf = cv2.imencode(".jpg", img)
+    saved = False
+    if ok:
+        try:
+            buf.tofile(str(out))
+            saved = True
+        except OSError:
+            saved = False
+    if not saved:
+        raise ClipperError(f"Couldn't save the frame image to {out}. Check the folder is writable.")
     print(f"Saved {out} (frame at {fmt_time(t)}). Gridlines every 0.05; labels every 0.1.")
     print("Read off the facecam's left, top, width and height as fractions, e.g. --facecam-box 0.70,0.02,0.28,0.30")
     return 0
