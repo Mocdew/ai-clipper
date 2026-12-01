@@ -1,4 +1,4 @@
-"""AI Clipper CLI (runs inside the venv)."""
+"""Clipsmith CLI (runs inside the venv)."""
 from __future__ import annotations
 
 import argparse
@@ -353,7 +353,7 @@ def cmd_frame(a) -> int:
 
 # -------------------------------------------------------------------- parser
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="clipper_cli.py", description="AI Clipper: long video -> captioned 9:16 clips")
+    ap = argparse.ArgumentParser(prog="clipper_cli.py", description="Clipsmith: long video -> captioned 9:16 clips")
     ap.add_argument("--version", action="version", version=f"ai-clipper {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

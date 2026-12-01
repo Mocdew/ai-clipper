@@ -5,6 +5,7 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Renamed to **Clipsmith** (formerly AI Clipper). Plugin ID, install commands and the data folder are unchanged.
 - Open-source community files: contributing guide, code of conduct, security policy,
   issue and pull request templates, CI checks, sponsor links.
 

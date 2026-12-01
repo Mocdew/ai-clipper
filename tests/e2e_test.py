@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test for AI Clipper. Not part of the plugin runtime.
+"""End-to-end test for Clipsmith. Not part of the plugin runtime.
 
     python3 tests/e2e_test.py [--keep] [--lite] [--workdir "/tmp/clipper test"]
 

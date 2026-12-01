@@ -73,7 +73,7 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
         w.writeheader()
         w.writerows(rows)
 
-    lines = [f"AI Clipper captions - {meta.get('title', '')}", "=" * 60, ""]
+    lines = [f"Clipsmith captions - {meta.get('title', '')}", "=" * 60, ""]
     for c in clips:
         lines += [f"{c['file']}  |  {c['title']}  |  score {c['score']}  |  {fmt_time(c['start'])}-{fmt_time(c['end'])}",
                   ""]

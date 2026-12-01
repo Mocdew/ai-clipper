@@ -1,4 +1,4 @@
-"""AI Clipper: long videos to captioned 9:16 clips."""
+"""Clipsmith: long videos to captioned 9:16 clips."""
 import os as _os
 
 # Hugging Face's Xet download protocol can stall forever on some connections (seen with

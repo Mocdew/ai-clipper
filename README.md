@@ -1,16 +1,17 @@
-# AI Clipper for Claude Code (and Antigravity / Gemini CLI)
+# Clipsmith
+
+**Turn any long video into a week of Shorts, Reels and TikToks, with one command.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/Mocdew/ai-clipper/actions/workflows/ci.yml/badge.svg)](https://github.com/Mocdew/ai-clipper/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/Mocdew/ai-clipper?style=social)](https://github.com/Mocdew/ai-clipper)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-**Free, open-source alternative to paid clipping tools.** No subscription, no upload, no
-watermark. If it saves you time, a star helps other people find it.
+Paste a podcast, interview or stream VOD. Clipsmith finds the best moments, frames them vertically and burns in word-by-word captions. It's free and open source, it runs on your own computer, and it adds no watermark and needs no subscription or upload. It works inside Claude Code, Antigravity CLI and Gemini CLI, or on its own.
 
-Turn long videos (podcasts, interviews, Twitch / Kick / YouTube stream VODs) into
-**finished, captioned 9:16 clips** for TikTok, Instagram Reels and YouTube Shorts with
-one command:
+*(Formerly AI Clipper. Install commands and settings are unchanged.)*
+
+Make 5 clips from a YouTube video:
 
 ```
 /ai-clipper:clip https://www.youtube.com/watch?v=... 5
@@ -46,7 +47,7 @@ You get:
 | deno (YouTube downloads, optional) | `brew install deno` | `winget install DenoLand.Deno` | `curl -fsSL https://deno.land/install.sh \| sh` |
 
 Mac note: Homebrew's plain `ffmpeg` formula is built without libass and can't burn in
-captions. Install `ffmpeg-full`; AI Clipper finds it automatically even though Homebrew
+captions. Install `ffmpeg-full`; Clipsmith finds it automatically even though Homebrew
 doesn't put it on your PATH.
 
 Apple Silicon Macs (M1 and newer) transcribe on the Mac's GPU with mlx-whisper, about 4x
@@ -102,7 +103,7 @@ If you still have Gemini CLI (e.g. through Gemini Code Assist for enterprise):
 gemini extensions install https://github.com/Mocdew/ai-clipper
 ```
 
-Then ask *"set up AI Clipper"* once, and *"make 5 shorts from <link>"*.
+Then ask *"set up Clipsmith"* once, and *"make 5 shorts from <link>"*.
 
 ## Usage
 
@@ -173,7 +174,7 @@ just the lines you want to change. Campaign files override both.
 
 ## Weak or older computers (lite mode)
 
-AI Clipper checks the computer on every run. On a machine without an Apple Silicon or
+Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
 NVIDIA GPU that has 4 or fewer CPU threads (or 8 GB RAM or less with 4 or fewer cores), it
 switches to **lite** mode automatically:
 
@@ -219,9 +220,9 @@ The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.mod
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
 Step by step: `prepare`, `transcript`, `select`, `render`. See `clipper_cli.py --help`.
 
-## Why AI Clipper never posts for you
+## Why Clipsmith never posts for you
 
-AI Clipper does **not** upload, post, log into accounts, or drive a browser, and it won't.
+Clipsmith does **not** upload, post, log into accounts, or drive a browser, and it won't.
 
 - Bot or automated posting is the fastest way to get clipping accounts flagged, shadowbanned
   or banned, and campaigns don't pay for views on banned accounts.
@@ -282,7 +283,7 @@ report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## Support the project
 
-AI Clipper is free and stays free. If it earns you money from clipping campaigns, you can
+Clipsmith is free and stays free. If it earns you money from clipping campaigns, you can
 support development with the **Sponsor** button at the top of the GitHub page.
 
 ## License
