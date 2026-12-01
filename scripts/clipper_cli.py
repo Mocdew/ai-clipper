@@ -57,6 +57,13 @@ def main() -> int:
             return subprocess.call([str(vpy), str(Path(__file__).resolve())] + args, env=env)
         except KeyboardInterrupt:
             return 130
+    # Also when started directly with the venv python (not via the re-launch above):
+    # Windows pipes default to cp1252, which can't print the emoji markers.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
     from clipper.cli import main as cli_main
     return cli_main(args)
 

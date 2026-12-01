@@ -1,5 +1,13 @@
 # AI Clipper for Claude Code (and Antigravity / Gemini CLI)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/Mocdew/ai-clipper/actions/workflows/ci.yml/badge.svg)](https://github.com/Mocdew/ai-clipper/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/Mocdew/ai-clipper?style=social)](https://github.com/Mocdew/ai-clipper)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+
+**Free, open-source alternative to paid clipping tools.** No subscription, no upload, no
+watermark. If it saves you time, a star helps other people find it.
+
 Turn long videos (podcasts, interviews, Twitch / Kick / YouTube stream VODs) into
 **finished, captioned 9:16 clips** for TikTok, Instagram Reels and YouTube Shorts with
 one command:
@@ -265,7 +273,20 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 
+## Contributing
+
+Pull requests are welcome: bug fixes, caption styles, reframe modes, LLM providers,
+docs and translations. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and look for issues
+labelled `good first issue`. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) and
+report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## Support the project
+
+AI Clipper is free and stays free. If it earns you money from clipping campaigns, you can
+support development with the **Sponsor** button at the top of the GitHub page.
+
 ## License
 
-MIT, see [LICENSE](LICENSE). Uses yt-dlp, faster-whisper, OpenCV and ffmpeg under their
+MIT, see [LICENSE](LICENSE). You can use, modify and sell work made with it, including
+commercially. Uses yt-dlp, faster-whisper, OpenCV and ffmpeg under their
 own licenses.
