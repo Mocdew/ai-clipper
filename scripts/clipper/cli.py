@@ -318,6 +318,34 @@ def cmd_run(a) -> int:
     return 0 if ok else 1
 
 
+def cmd_bench(a) -> int:
+    from .bench import compare_results, default_cases_dir, describe_picks, format_compare, format_table, \
+        results_path, run_bench
+    cfg = _cfg(a)
+    cases = Path(a.cases).expanduser().resolve() if a.cases else default_cases_dir()
+    work = Path(a.work).expanduser().resolve() if a.work else cases.parent / ".work"
+    mode = (a.ai or (cfg.get("ai") or {}).get("provider") or "heuristic").lower()
+    if a.k < 1:
+        raise ClipperError("--k must be 1 or more.")
+    old = None
+    if a.compare:
+        old = read_json(Path(a.compare).expanduser())
+        if not old or "cases" not in old:
+            raise ClipperError(f"{a.compare} isn't a benchmark results file.")
+    mdir = Path(a.moments_dir).expanduser().resolve() if a.moments_dir else None
+    results = run_bench(cases, work, cfg, mode, a.k, moments_dir=mdir, force=a.force)
+    out = results_path(work)
+    write_json(out, results)
+    print(f"\nBENCHMARK ({mode}, k={a.k}, clip length {cfg['min_seconds']:g}-{cfg['max_seconds']:g}s)")
+    print(format_table(results))
+    print("\nPicks:\n" + describe_picks(results))
+    if old:
+        print(f"\nCompared with {a.compare}:")
+        print(format_compare(compare_results(results, old), results, old))
+    print(f"\nResults: {out}")
+    return 0
+
+
 def cmd_frame(a) -> int:
     import cv2
     f = _folder(a.folder)
@@ -424,6 +452,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
     common(p)
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("bench", help="score moment selection against hand-picked moments (bench/cases)")
+    p.add_argument("--cases", help="folder of benchmark cases (default bench/cases)")
+    p.add_argument("--work", help="where prepared cases and results go (default bench/.work)")
+    p.add_argument("--ai", help="heuristic, groq, gemini, openai, or file (score --moments-dir files)")
+    p.add_argument("--k", type=int, default=5, help="score the top k picks per case (default 5)")
+    p.add_argument("--moments-dir", help="with --ai file: folder of <case>.json or <case>/moments.json")
+    p.add_argument("--compare", help="an older results-*.json to show changes against")
+    common(p, clips=False)
+    p.set_defaults(func=cmd_bench)
 
     p = sub.add_parser("frame", help="save a screenshot with a grid (to find split-screen boxes)")
     p.add_argument("folder")

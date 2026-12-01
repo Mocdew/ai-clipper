@@ -1,0 +1,13 @@
+{
+  "source": "synthetic",
+  "synthetic": {"seconds": 180, "loud": [[60, 70]]},
+  "start": null,
+  "end": null,
+  "niche": "podcast",
+  "gold": [
+    {"start": 8.0, "end": 32.9, "hook_at": 8.09, "note": "Fired on day one: 'I never thought this would happen to me' -> 'biggest mistake I ever made'"},
+    {"start": 59.0, "end": 82.7, "hook_at": 59.11, "note": "Loud section: 'this is insane', laughing, then the lie and 'worst decision of my life'"},
+    {"start": 90.7, "end": 122.9, "hook_at": 90.73, "note": "Second telling: fired, the truth about the company, a million dollars in one week"},
+    {"start": 141.7, "end": 164.8, "hook_at": 141.75, "note": "Best day ever -> everything went wrong -> 'would you have done the same?'"}
+  ]
+}

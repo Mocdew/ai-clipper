@@ -5,7 +5,8 @@
 
 Creates a 3-minute synthetic video (test pattern + tone with a loud section), a fake
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
-three reframe modes, heuristic mode, batch mode and the LLM JSON parser.
+three reframe modes, heuristic mode, batch mode, the LLM JSON parser and the
+selection benchmark on its synthetic cases.
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
@@ -29,18 +30,8 @@ FF = setup_env.ffmpeg_bin("ffmpeg")
 FP = setup_env.ffmpeg_bin("ffprobe")
 PY = sys.executable
 
-SENTENCES = [
-    "Welcome back to the show everybody.", "Today we have a crazy story for you.",
-    "I never thought this would happen to me.", "So I walk into the office on my first day.",
-    "And my boss looks at me and says you're fired.", "I was shocked honestly.",
-    "Nobody had ever told me the truth about that company.", "That is the biggest mistake I ever made.",
-    "Let me tell you about the money.", "We made a million dollars in one week.",
-    "Then we lost it all the next month.", "Do you know how that feels?",
-    "This episode is brought to you by our sponsor.", "Use code CLIP for ten percent off.",
-    "Anyway back to the story.", "My friend said this is insane.", "We started laughing so hard.",
-    "Haha that was the best day ever.", "But then everything went wrong.", "I lied to my family about it.",
-    "That was the worst decision of my life.", "Would you have done the same thing?",
-]
+# The fake transcript is shared with the benchmark's synthetic cases.
+from clipper.bench import synthetic_transcript as fake_transcript  # noqa: E402
 
 failures: list[str] = []
 
@@ -70,21 +61,6 @@ def make_video(path: Path, seconds: int = 180, size: str = "1920x1080", color: s
                     "-filter:a", "volume='if(between(t,60,70),1.0,0.08)':eval=frame",
                     "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
                     "-shortest", str(path)], check=True)
-
-
-def fake_transcript(seconds: int = 180) -> dict:
-    segs, t, i = [], 1.0, 0
-    while t < seconds - 4:
-        sent = SENTENCES[i % len(SENTENCES)]
-        words, ws = [], t
-        for w in sent.split():
-            dur = 0.25 + 0.03 * len(w)
-            words.append({"start": round(ws, 3), "end": round(ws + dur, 3), "word": w, "p": 0.95})
-            ws += dur + 0.08
-        segs.append({"start": words[0]["start"], "end": words[-1]["end"], "text": sent, "words": words})
-        t = ws + (0.9 if i % 4 == 3 else 0.35)
-        i += 1
-    return {"model": "tiny", "language": "en", "offset": 0.0, "duration": seconds, "segments": segs}
 
 
 def probe(path: Path) -> dict:
@@ -334,6 +310,43 @@ def main() -> int:
     check(p.returncode != 0 and "File not found" in p.stderr, "missing file -> friendly error")
     p = run(["render", str(folder), "--campaign", "doesnotexist"], base, expect_ok=False)
     check("not found" in p.stderr, "missing campaign -> friendly error")
+
+    print("\n[14] selection benchmark (synthetic cases, no network)")
+    bwork = base / "bench work"
+    cases = ROOT / "bench" / "cases"
+    p = run(["bench", "--cases", str(cases), "--work", str(bwork), "--ai", "heuristic", "--k", "3"], base)
+    res1 = sorted(bwork.glob("results-*.json"))
+    check("AVERAGE (2 cases)" in p.stdout and "P@3" in p.stdout and len(res1) == 1, "bench prints the table and saves results")
+    r1 = json.loads(res1[0].read_text(encoding="utf-8")) if res1 else {"average": {}, "cases": {}}
+    av = r1["average"]
+    check(all(av.get(key) is not None and 0 <= av[key] <= 1 for key in ("precision", "recall", "length_ok")),
+          f"bench metrics in range ({av})")
+    check(all((bwork / c / "bench_picks-heuristic.json").exists() for c in r1["cases"]), "bench picks saved per case")
+    p = run(["bench", "--cases", str(cases), "--work", str(bwork), "--ai", "heuristic", "--k", "3",
+             "--compare", str(res1[0]) if res1 else "x"], base)
+    check("No regressions." in p.stdout, "same run compared with itself -> no regressions")
+    # A better old run must be flagged as a regression.
+    better = dict(r1, average={**av, "precision": 1.5})
+    (bwork / "better.json").write_text(json.dumps(better), encoding="utf-8")
+    p = run(["bench", "--cases", str(cases), "--work", str(bwork), "--k", "3", "--compare",
+             str(bwork / "better.json")], base)
+    check("REGRESSION" in p.stdout and "1 regression(s)" in p.stdout, "worse precision flagged as a regression")
+    # --ai file: gold moments as picks score 100%; a case without a file is skipped, not fatal.
+    mdir = base / "agent moments"
+    mdir.mkdir()
+    gold = json.loads((cases / "synthetic-story-podcast" / "labels.json").read_text(encoding="utf-8"))["gold"]
+    (mdir / "synthetic-story-podcast.json").write_text(json.dumps(
+        [{"start": g["start"], "end": g["end"], "title": f"gold {i}", "score": 9 - i} for i, g in enumerate(gold)]),
+        encoding="utf-8")
+    p = run(["bench", "--cases", str(cases), "--work", str(bwork), "--ai", "file", "--moments-dir", str(mdir),
+             "--k", "4"], base)
+    rf = json.loads(max(bwork.glob("results-*.json"), key=lambda x: x.stat().st_mtime).read_text(encoding="utf-8"))
+    sc = rf["cases"].get("synthetic-story-podcast", {})
+    check(sc.get("precision") == 1.0 and sc.get("recall") == 1.0, f"--ai file: gold picks score 100% ({sc})")
+    check("error" in rf["cases"].get("synthetic-short-window", {}) and "skipped" in p.stdout,
+          "--ai file: case without moments is skipped")
+    p = run(["bench", "--cases", str(cases), "--work", str(bwork), "--ai", "file"], base, expect_ok=False)
+    check(p.returncode != 0 and "--moments-dir" in p.stderr, "--ai file without --moments-dir -> friendly error")
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

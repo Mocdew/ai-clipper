@@ -163,3 +163,13 @@ read `${CLAUDE_PLUGIN_ROOT}/commands/campaign.md` and follow it.
 Users can also run `CLI run "<source>" --clips 5 --ai heuristic` (or `--ai groq|gemini|openai`
 with an API key in `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`). Mention this only
 if asked.
+
+## Benchmark (developers only)
+Only when the user is working in a Clipsmith checkout and asks to measure or compare moment
+selection: `CLI bench --ai heuristic` (or `groq|gemini|openai`) scores selection against the
+hand-picked moments in `bench/cases/`. To score your own picks: run `CLI bench --ai file
+--moments-dir "<dir>"` once (it prepares each case into `bench/.work/<case>/` and says which
+moment files are missing), read each case with `CLI transcript "bench/.work/<case>"`, pick
+moments exactly as in Step 2, write them to `<dir>/<case>.json`, then run the same command
+again. Add `--compare "<old results-*.json>"` to show changes against an earlier run. These are
+the only commands that write inside the plugin folder (into its gitignored `bench/.work/`).
