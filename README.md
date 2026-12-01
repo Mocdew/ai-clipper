@@ -6,6 +6,7 @@
 [![CI](https://github.com/Mocdew/ai-clipper/actions/workflows/ci.yml/badge.svg)](https://github.com/Mocdew/ai-clipper/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/Mocdew/ai-clipper?style=social)](https://github.com/Mocdew/ai-clipper)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/fg2UJSKNzs)
 
 <p align="center">
   <img src="assets/demo.gif" alt="Clipsmith demo: one command turns a long video into captioned vertical clips" width="300">
@@ -285,6 +286,11 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
+
+## Community
+
+Join the [Clipsmith Discord](https://discord.gg/fg2UJSKNzs) to get help, share clips you
+made and hear about new features first.
 
 ## Contributing
 
