@@ -1,6 +1,6 @@
 {
   "name": "ai-clipper",
-  "description": "AI Clipper: long videos to captioned vertical clips, inside Claude Code.",
+  "description": "Clipsmith: long videos to captioned vertical clips, free and local.",
   "owner": {
     "name": "Mocdew",
     "url": "https://github.com/Mocdew"
@@ -9,7 +9,7 @@
     {
       "name": "ai-clipper",
       "source": "./",
-      "description": "Turn long videos into captioned 9:16 clips for TikTok, Reels and Shorts. Claude picks the moments; everything runs locally and free."
+      "description": "Turn long videos (podcasts, interviews, stream VODs) into captioned 9:16 Shorts, Reels and TikToks in one command. Free and open source, runs locally, no watermark."
     }
   ]
 }

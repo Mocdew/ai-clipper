@@ -1,6 +1,6 @@
-# Contributing to AI Clipper
+# Contributing to Clipsmith
 
-Thanks for helping. AI Clipper is MIT-licensed and contributions of every size are welcome:
+Thanks for helping. Clipsmith is MIT-licensed and contributions of every size are welcome:
 bug reports, docs fixes, new reframe modes, caption styles, LLM providers, translations.
 
 ## Ground rules

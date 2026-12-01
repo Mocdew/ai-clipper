@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI Clipper environment setup (standard library only, runs on Python 3.8+).
+"""Clipsmith environment setup (standard library only, runs on Python 3.8+).
 
 Creates a virtual environment in a per-user data folder (NOT inside the plugin
 folder, which Claude Code replaces on every update), installs the Python
@@ -350,7 +350,7 @@ def setup(gpu: bool | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="Set up AI Clipper's Python environment")
+    ap = argparse.ArgumentParser(description="Set up Clipsmith's Python environment")
     ap.add_argument("--check", action="store_true", help="only report status")
     ap.add_argument("--json", action="store_true", help="print status as JSON")
     ap.add_argument("--gpu", dest="gpu", action="store_true", default=None, help="install CUDA libraries")

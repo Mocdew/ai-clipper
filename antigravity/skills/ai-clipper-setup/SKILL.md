@@ -1,12 +1,12 @@
 ---
 name: ai-clipper-setup
-description: Install and check everything AI Clipper needs (Python, ffmpeg, Whisper, GPU). Use when the user asks to set up, install, repair or check AI Clipper.
+description: Install and check everything Clipsmith needs (Python, ffmpeg, Whisper, GPU). Use when the user asks to set up, install, repair or check Clipsmith (formerly AI Clipper).
 disable-model-invocation: true
 ---
 
-# AI Clipper setup
+# Clipsmith setup
 
-The AI Clipper plugin root is the folder three levels above this file
+The Clipsmith plugin root is the folder three levels above this file
 (`antigravity/skills/ai-clipper-setup/SKILL.md`). When installed globally it is usually
 `~/.gemini/config/plugins/ai-clipper` (Windows: `%USERPROFILE%\.gemini\config\plugins\ai-clipper`).
 
