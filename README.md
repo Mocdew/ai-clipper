@@ -7,6 +7,10 @@
 [![GitHub stars](https://img.shields.io/github/stars/Mocdew/ai-clipper?style=social)](https://github.com/Mocdew/ai-clipper)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
+<p align="center">
+  <img src="assets/demo.gif" alt="Clipsmith demo: one command turns a long video into captioned vertical clips" width="300">
+</p>
+
 Paste a podcast, interview or stream VOD. Clipsmith finds the best moments, frames them vertically and burns in word-by-word captions. It's free and open source, it runs on your own computer, and it adds no watermark and needs no subscription or upload. It works inside Claude Code, Antigravity CLI and Gemini CLI, or on its own.
 
 *(Formerly AI Clipper. Install commands and settings are unchanged.)*
