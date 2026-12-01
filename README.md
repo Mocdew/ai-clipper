@@ -251,6 +251,13 @@ integrations.
 5. **Check before posting.** Open `review.html`: hook in the first 2 seconds, no
    watermark, required tags present, follows the brief.
 
+### Caption presets
+
+Use `captions: {preset: minimal}` in `clipper.yaml` for smaller mixed-case text
+with a thin outline. Choose `boxed` for a semi-transparent background or
+`bold` for the existing defaults. Explicit caption settings, such as
+`captions: {preset: boxed, font_size: 58}`, take precedence over the preset.
+
 ## Troubleshooting
 
 | Problem | Fix |

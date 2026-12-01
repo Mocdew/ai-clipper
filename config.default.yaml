@@ -100,6 +100,8 @@ blur_strength: 25
 # Captions (burned into the video)
 # ---------------------------------------------------------------------
 captions:
+  # bold keeps the current defaults; minimal and boxed provide alternative styles.
+  preset: bold
   enabled: true
   font: Arial
   font_size: 82
