@@ -8,6 +8,8 @@ All notable changes to this project are documented here. Versions follow
 - README: clearer wording on what is sent to the AI, Docker example keeps the Whisper model
   between runs, and mentions of topic checks, the long-video shortlist, time estimates,
   output size and `niche:`. The guide now explains `niche:`.
+- Preserve completed LLM selections when a later transcript chunk hits an HTTP error,
+  retrying transient responses before falling back to heuristic selection.
 
 ## [0.5.0] - 2026-12-05
 
