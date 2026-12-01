@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""AI Clipper command-line entry point.
+"""Clipsmith command-line entry point.
 
 Run it with any Python 3 (even an old system one): it re-launches itself inside
-AI Clipper's own virtual environment, which `setup_env.py` creates in your user
+Clipsmith's own virtual environment, which `setup_env.py` creates in your user
 data folder.
 
     python3 clipper_cli.py check
@@ -45,7 +45,7 @@ def main() -> int:
     if not in_venv():
         vpy = setup_env.venv_python()
         if not vpy.exists():
-            print("AI Clipper isn't set up yet (no Python environment found).")
+            print("Clipsmith isn't set up yet (no Python environment found).")
             print("Inside Claude Code run:  /ai-clipper:setup")
             print(f"Or run:  python3 \"{HERE / 'setup_env.py'}\"")
             return 3

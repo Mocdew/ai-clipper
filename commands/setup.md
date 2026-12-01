@@ -1,9 +1,9 @@
 ---
-description: Install and check everything AI Clipper needs (Python, ffmpeg, Whisper, GPU)
+description: Install and check everything Clipsmith needs (Python, ffmpeg, Whisper, GPU)
 disable-model-invocation: true
 ---
 
-Set up AI Clipper for the user. Explain each step in plain, non-technical language
+Set up Clipsmith for the user. Explain each step in plain, non-technical language
 (one or two sentences each). The tool is:
 
 ```
@@ -27,7 +27,7 @@ Keep the quotes: the path may contain spaces.
 
 3. **ffmpeg** (only if missing or "no libass"). This is the video engine. Offer to run:
    - Mac: `brew install ffmpeg-full` (the plain `ffmpeg` formula can't burn in captions;
-     AI Clipper finds `ffmpeg-full` automatically even though Homebrew doesn't put it on PATH)
+     Clipsmith finds `ffmpeg-full` automatically even though Homebrew doesn't put it on PATH)
    - Windows: `winget install --id Gyan.FFmpeg -e`, then restart Claude Code so it's on PATH
    - Linux: `sudo apt-get install -y ffmpeg` (user runs it), or dnf/pacman equivalents
 

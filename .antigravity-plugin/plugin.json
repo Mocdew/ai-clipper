@@ -1,9 +1,9 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ai-clipper",
-  "displayName": "AI Clipper",
+  "displayName": "Clipsmith",
   "version": "0.4.0",
-  "description": "Turn long videos (podcasts, interviews, stream VODs) into captioned 9:16 clips for TikTok, Reels and Shorts. The agent picks the moments; everything runs locally and free.",
+  "description": "Turn long videos (podcasts, interviews, stream VODs) into captioned 9:16 Shorts, Reels and TikToks in one command. Free and open source, runs locally, no watermark.",
   "logo": ".claude-plugin/icon.png",
   "author": {
     "name": "Mocdew",
@@ -12,10 +12,21 @@
   "homepage": "https://github.com/Mocdew/ai-clipper",
   "repository": "https://github.com/Mocdew/ai-clipper",
   "license": "MIT",
-  "keywords": ["clipping", "video", "tiktok", "reels", "shorts", "captions", "whisper", "ffmpeg", "podcast", "twitch"],
+  "keywords": [
+    "clipping",
+    "video",
+    "tiktok",
+    "reels",
+    "shorts",
+    "captions",
+    "whisper",
+    "ffmpeg",
+    "podcast",
+    "twitch"
+  ],
   "skills": "antigravity/skills",
   "suggestedPrompts": [
-    "Set up AI Clipper",
+    "Set up Clipsmith",
     "Make 5 shorts from this video: <link>",
     "Clip this Twitch VOD into 8 TikToks, gaming split screen: <link>"
   ]
