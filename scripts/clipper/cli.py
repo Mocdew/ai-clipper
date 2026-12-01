@@ -23,6 +23,20 @@ def _sources(src: str) -> list[str]:
     return [src]
 
 
+def _parse_box(value: str, flag: str) -> list[float]:
+    """A 'left,top,width,height' box: 4 fractions, each 0-1, or a clear error (#21)."""
+    try:
+        box = [float(x) for x in str(value).split(",")]
+    except ValueError:
+        box = []
+    if len(box) != 4 or any(not 0.0 <= v <= 1.0 for v in box):
+        raise ClipperError(
+            f"{flag} needs 4 fractions between 0 and 1 (left,top,width,height), "
+            f"e.g. {flag} 0.70,0.02,0.28,0.30"
+        )
+    return box
+
+
 def _cfg(a, folder: Path | None = None) -> dict:
     from .config import load_config
     over = {}
@@ -41,9 +55,9 @@ def _cfg(a, folder: Path | None = None) -> dict:
     if getattr(a, "no_variation", False):
         over["variation"] = {"enabled": False}
     if getattr(a, "facecam_box", None):
-        over.setdefault("split", {})["facecam_box"] = [float(x) for x in a.facecam_box.split(",")]
+        over.setdefault("split", {})["facecam_box"] = _parse_box(a.facecam_box, "--facecam-box")
     if getattr(a, "gameplay_box", None):
-        over.setdefault("split", {})["gameplay_box"] = [float(x) for x in a.gameplay_box.split(",")]
+        over.setdefault("split", {})["gameplay_box"] = _parse_box(a.gameplay_box, "--gameplay-box")
     campaign = getattr(a, "campaign", None)
     if not campaign and folder:
         campaign = (read_json(folder / "meta.json", {}) or {}).get("campaign")
@@ -146,9 +160,8 @@ def cmd_prepare(a) -> int:
     for src in srcs:
         out = Path(a.out).expanduser() if a.out else None
         if out and len(srcs) > 1:
-            from .download import probe
-            from .util import slugify
-            out = out / slugify(probe(src)["title"])
+            from .download import out_dir_name, probe
+            out = out / out_dir_name(probe(src))
         try:
             folders.append(prepare_one(src, a, cfg, out))
         except ClipperError as e:

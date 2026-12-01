@@ -53,22 +53,41 @@ log = RunLog()
 
 
 # ------------------------------------------------------------------- time
+_HMS_RE = re.compile(r"^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$")
+
+
 def parse_time(value) -> float | None:
-    """'1:02:03', '62:03', '3723', '90s', 3723 -> seconds."""
+    """'1:02:03', '62:03', '3723', '90s', '1m30s', '1h2m3s', 3723 -> seconds.
+
+    Raises ClipperError (not a traceback) when the text is not a time.
+    """
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    s = str(value).strip().lower().rstrip("s")
+    s = str(value).strip().lower()
     if not s:
         return None
-    if ":" in s:
-        parts = [float(p) for p in s.split(":")]
-        total = 0.0
-        for p in parts:
-            total = total * 60 + p
-        return total
-    return float(s)
+    try:
+        hms = _HMS_RE.fullmatch(s)
+        if hms and any(hms.groups()):
+            hours, minutes, seconds = (float(g) if g else 0.0 for g in hms.groups())
+            return hours * 3600 + minutes * 60 + seconds
+        plain = s.rstrip("s")
+        if not plain:
+            return None
+        if ":" in plain:
+            parts = [float(p) for p in plain.split(":")]
+            total = 0.0
+            for p in parts:
+                total = total * 60 + p
+            return total
+        return float(plain)
+    except ValueError:
+        raise ClipperError(
+            f"Couldn't read {value!r} as a time. Use seconds (90), m:ss (1:30), h:mm:ss (1:02:03), "
+            "or units like 90s, 1m30s, 1h2m."
+        ) from None
 
 
 def fmt_time(sec: float, force_hours: bool = False) -> str:
