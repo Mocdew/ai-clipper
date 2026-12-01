@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo-256.png" alt="Clipsmith logo" width="120">
+</p>
+
 # Clipsmith
 
 **Turn any long video into a week of Shorts, Reels and TikToks, with one command.**
