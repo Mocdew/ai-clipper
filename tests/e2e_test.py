@@ -84,7 +84,7 @@ def fake_transcript(seconds: int = 180) -> dict:
         segs.append({"start": words[0]["start"], "end": words[-1]["end"], "text": sent, "words": words})
         t = ws + (0.9 if i % 4 == 3 else 0.35)
         i += 1
-    return {"model": "fake", "language": "en", "offset": 0.0, "duration": seconds, "segments": segs}
+    return {"model": "tiny", "language": "en", "offset": 0.0, "duration": seconds, "segments": segs}
 
 
 def probe(path: Path) -> dict:
@@ -183,7 +183,8 @@ def main() -> int:
     (folder / "transcript.json").write_text(json.dumps(fake_transcript()), encoding="utf-8")
 
     print("\n[3] prepare (local file, cached transcript)")
-    p = run(["prepare", str(vid), "--out", str(folder)], base)
+    # --model tiny matches the seeded transcript, so the cache is used (no Whisper on test tones).
+    p = run(["prepare", str(vid), "--out", str(folder), "--model", "tiny"], base)
     check("READY:" in p.stdout, "prepare finished")
     loud = json.loads((folder / "loudness.json").read_text())
     check(any(60 <= x < 70 for x in loud["peaks"]) and not any(x < 55 for x in loud["peaks"]),
@@ -236,10 +237,18 @@ def main() -> int:
     check_outputs(folder, 3, "blur")
     frame(folder / json.loads((folder / "clips.json").read_text())["clips"][0]["file"], t_word, shots / "blur.png")
 
-    print("\n[7] render: split mode")
+    print("\n[7] render: split mode (no --force: changed settings must re-render, not reuse)")
     p = run(["render", str(folder), "--moments", str(mpath), "--reframe", "split",
-             "--facecam-box", "0.70,0.0,0.30,0.35", "--force"], base)
-    check_outputs(folder, 3, "split")
+             "--facecam-box", "0.70,0.0,0.30,0.35"], base)
+    split_clips = check_outputs(folder, 3, "split")
+    check(all(c["reframe"] == "split" for c in split_clips), "changing reframe re-rendered the cached clips")
+    p = run(["render", str(folder), "--moments", str(mpath), "--reframe", "split",
+             "--facecam-box", "0.70,0.0,0.30,0.35"], base)
+    check(p.stdout.count("same settings (cached)") == 3 and "Rendering " not in p.stdout,
+          "same settings again -> all clips cached")
+    p = run(["render", str(folder), "--moments", str(mpath), "--reframe", "split",
+             "--facecam-box", "0.0,0.0,0.30,0.35"], base)
+    check(p.stdout.count("Rendering ") == 3, "moving the facecam box re-rendered every clip")
     frame(folder / json.loads((folder / "clips.json").read_text())["clips"][0]["file"], t_word, shots / "split.png")
 
     print("\n[8] dry run + frame grid")

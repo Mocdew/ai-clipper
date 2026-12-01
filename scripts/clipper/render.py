@@ -1,6 +1,8 @@
 """Reframe to 1080x1920 and encode each clip in one ffmpeg pass."""
 from __future__ import annotations
 
+import hashlib
+import json
 import platform
 import random
 import statistics
@@ -202,6 +204,45 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
     return ";".join(chains)
 
 
+# ----------------------------------------------------------------- caching
+# Bump when the rendering code changes in a way that should redo cached clips.
+RENDER_VERSION = 1
+
+
+def render_fingerprint(meta: dict, m: dict, cfg: dict, zoom: float, ass_text: str | None) -> str:
+    """Hash of everything that changes a clip's pixels or sound.
+
+    Captions (words, style, size, position) are covered by the .ass text itself.
+    """
+    mode = cfg.get("reframe", "face")
+    vcfg = cfg.get("video") or {}
+    key = {
+        "v": RENDER_VERSION,
+        "video": meta.get("video"), "size": [meta.get("width"), meta.get("height")],
+        "start": round(float(m["start"]), 3), "end": round(float(m["end"]), 3),
+        "reframe": mode,
+        "split": cfg.get("split") if mode == "split" else None,
+        "face": cfg.get("face") if mode == "face" else None,
+        "blur_strength": cfg.get("blur_strength"),
+        "zoom": round(zoom, 4),
+        "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
+        "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
+    }
+    blob = json.dumps(key, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _cached_render(out: Path, sidecar: Path, fp: str) -> dict | None:
+    """The saved render info if `out` was made with exactly these settings."""
+    if not out.exists() or out.stat().st_size <= 1000:
+        return None
+    try:
+        info = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and info.get("fingerprint") == fp else None
+
+
 # ----------------------------------------------------------------------- main
 def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Path, cfg: dict,
                  force: bool = False) -> list[dict]:
@@ -225,36 +266,41 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         name = f"{i:02d}_{slugify(m['title'], 40)}"
         out = clips_dir / f"{name}.mp4"
         dur = m["end"] - m["start"]
-        mode = mode_cfg
-        note = ""
-        crop_expr = None
-        if mode == "face" or (mode != "split" and src_w / max(1, src_h) <= 9 / 16 + 0.01):
-            if src_w / max(1, src_h) <= 9 / 16 + 0.01:
-                mode, note = "blur", "source is already vertical"
-            else:
-                track = face_track(video, m["start"], m["end"], src_w, src_h, cfg)
-                min_ratio = float((cfg.get("face") or {}).get("min_face_ratio", 0.3))
-                if track["ratio"] < min_ratio:
-                    mode = "blur"
-                    note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
-                else:
-                    crop_w = _even(min(src_w, src_h * 9 / 16))
-                    crop_expr = face_crop_x_expr(track, src_w, crop_w, dur,
-                                                 float((cfg.get("face") or {}).get("min_shot_seconds", 2.0)))
-                    note = f"face tracked in {track['ratio']:.0%} of frames"
         zoom = 1.0 + rng.uniform(0, max(0.0, float(var.get("zoom_max", 1.04)) - 1.0)) if use_var else 1.0
         size = float(cap_cfg.get("font_size", 82))
         pos_y = float(cap_cfg.get("position_y", 0.70))
         if use_var:
             size *= 1 + rng.uniform(-1, 1) * float(var.get("font_size_jitter", 0.08))
             pos_y += rng.uniform(-1, 1) * float(var.get("position_jitter", 0.03))
-        ass_name = None
+        ass_name = ass_text = None
         if cap_cfg.get("enabled", True):
             ass_name = f"{name}.ass"
-            write_ass(work / ass_name, words, m["start"], m["end"], cap_cfg, font_size=size, position_y=pos_y)
-        if out.exists() and not force and out.stat().st_size > 1000:
-            log(f"[{i}/{len(moments)}] {out.name} exists (cached)")
+            ass_text = write_ass(work / ass_name, words, m["start"], m["end"], cap_cfg,
+                                 font_size=size, position_y=pos_y).read_text(encoding="utf-8")
+        fp = render_fingerprint(meta, m, cfg, zoom, ass_text)
+        sidecar = work / f"{name}.render.json"
+        cached = None if force else _cached_render(out, sidecar, fp)
+        if cached:
+            mode, note = cached.get("reframe", mode_cfg), cached.get("reframe_note", "")
+            log(f"[{i}/{len(moments)}] {out.name} exists with the same settings (cached)")
         else:
+            mode, note, crop_expr = mode_cfg, "", None
+            if mode == "face" or (mode != "split" and src_w / max(1, src_h) <= 9 / 16 + 0.01):
+                if src_w / max(1, src_h) <= 9 / 16 + 0.01:
+                    mode, note = "blur", "source is already vertical"
+                else:
+                    track = face_track(video, m["start"], m["end"], src_w, src_h, cfg)
+                    min_ratio = float((cfg.get("face") or {}).get("min_face_ratio", 0.3))
+                    if track["ratio"] < min_ratio:
+                        mode = "blur"
+                        note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
+                    else:
+                        crop_w = _even(min(src_w, src_h * 9 / 16))
+                        crop_expr = face_crop_x_expr(track, src_w, crop_w, dur,
+                                                     float((cfg.get("face") or {}).get("min_shot_seconds", 2.0)))
+                        note = f"face tracked in {track['ratio']:.0%} of frames"
+            if out.exists():
+                log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
             log(f"[{i}/{len(moments)}] Rendering {out.name} ({dur:.0f}s, {mode}{', ' + note if note else ''})")
             if encoder is None:
                 encoder = pick_encoder(vcfg)
@@ -272,6 +318,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                             "-movflags", "+faststart", str(out.resolve())],
                            cwd=work, what=f"Rendering clip {i}")
 
+            sidecar.unlink(missing_ok=True)  # a half-written clip must never look cached
             try:
                 encode(encoder)
             except ClipperError as e:
@@ -280,6 +327,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 log(f"{encoder} failed ({str(e).splitlines()[-1][:160]}); using libx264 (CPU) from now on.")
                 encoder = "libx264"
                 encode(encoder)
+            sidecar.write_text(json.dumps({"fingerprint": fp, "reframe": mode, "reframe_note": note}),
+                               encoding="utf-8")
             log.progress("render", 100.0 * i / len(moments), out.name)
         results.append({**m, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
                         "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})

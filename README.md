@@ -282,6 +282,7 @@ Where things live: outputs in `./clips-output/`; the Python environment in
 ```
 claude plugin validate .
 agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/plugin.json)
+python3 tests/test_caches.py       # fast unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

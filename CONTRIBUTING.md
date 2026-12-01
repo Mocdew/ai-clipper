@@ -26,6 +26,7 @@ bug reports, docs fixes, new reframe modes, caption styles, LLM providers, trans
 4. Run the end-to-end test (creates a 3-minute synthetic video and renders it in every mode):
 
    ```
+   python3 tests/test_caches.py
    python3 tests/e2e_test.py
    ```
 

@@ -185,17 +185,37 @@ def _transcribe_fw(samples, model_name: str, device: str, compute: str, lang, of
     return segments_out, info.language
 
 
+def cache_mismatch(cached: dict | None, offset: float, model_name: str, lang: str | None) -> str | None:
+    """Why a cached transcript can't be reused (None = reuse it).
+
+    A language of None means auto-detect, so any cached language is fine. A requested
+    language matches the language stored in the cache (forced or detected).
+    """
+    if not cached or cached.get("segments") is None:
+        return "no transcript yet"
+    if cached.get("offset") != offset:
+        return "for a different time range"
+    if cached.get("model") != model_name:
+        return f"made with model '{cached.get('model')}' but '{model_name}' was requested"
+    if lang and str(cached.get("language") or "").lower() != lang.lower():
+        return f"in language '{cached.get('language')}' but '{lang}' was requested"
+    return None
+
+
 def transcribe(wav: Path, folder: Path, cfg: dict, offset: float, duration: float,
                force: bool = False) -> dict:
     out = folder / "transcript.json"
     model_name = cfg.get("whisper_model") or "small"
+    lang = cfg.get("language") or None
     cached = read_json(out)
-    if cached and not force and cached.get("offset") == offset and cached.get("segments") is not None:
+    why = cache_mismatch(cached, offset, model_name, lang)
+    if not force and why is None:
         log(f"Transcript already exists (cached, model {cached.get('model')})")
         return cached
+    if cached and not force and why:
+        log(f"Transcribing again: the saved transcript is {why}.")
 
     device, compute = pick_device(cfg)
-    lang = cfg.get("language") or None
     # Pass decoded samples (not the path): avoids PyAV, whose newer releases broke
     # faster-whisper's file decoding.
     from .audio import read_wav
