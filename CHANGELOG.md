@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Signal map: `prepare` now writes `signals.json` with per-second speech rate, pitch
+  (z-score and range), energy, laughter / applause / cheering / music from a small local
+  audio model (CED-tiny ONNX, 7 MB, downloaded once with a checksum, falls back to the
+  transcript text), and scene cuts + motion from ffmpeg `scdet`. Each signal is cached on its
+  own and can be turned off under `signals:`; lite mode skips the audio model and motion.
+- Transcript marks `👏 APPLAUSE`, `⚡ FAST`, `↑ PITCH`, `✂ CUT`, and model-detected `😂 LAUGH`.
+- The heuristic picker uses the new signals; all its weights live in `HEURISTIC_WEIGHTS`.
 - New `bench` command: scores moment selection (heuristic, an LLM provider, or moments.json
   files made by Claude with `--ai file --moments-dir`) against hand-picked moments in
   `bench/cases/`. Reports precision@k, recall@k, hook error and length compliance, saves

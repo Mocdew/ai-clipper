@@ -90,7 +90,9 @@ Add `--force` only to redo everything.
 
 1. `CLI transcript "<folder>" --rules [--campaign ..]` prints a header (duration, chunk
    count, clip length limits, campaign brief and banned words), the selection rules, and
-   chunk 1..N of `[mm:ss] text` lines. `🔊 LOUD` marks loudness peaks, `😂 LAUGH` laughter.
+   chunk 1..N of `[mm:ss] text` lines. Marks: `🔊 LOUD` loudness peak, `😂 LAUGH` laughter,
+   `👏 APPLAUSE` applause or cheering, `⚡ FAST` unusually fast talking, `↑ PITCH` a raised
+   voice, `✂ CUT` a camera/scene cut. They are clues, not verdicts: the words still decide.
    If the output is too long to read at once, print chunks one by one with `--chunk 1`,
    `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
 2. Choose the best N moments following these rules:
@@ -104,7 +106,7 @@ Add `--force` only to redo everything.
   before, 0.5 s after) and nearby sentence boundaries, but aim for clean sentence edges.
 - **Avoid** ad reads/sponsor segments, dead air, repeated content, and anything that contains
   a banned word. Follow the campaign brief exactly (topics, tone, what to feature).
-- **Score high:** loud peaks, laughter, strong opinions, surprising facts, conflict,
+- **Score high:** loud peaks, laughter, applause, fast or raised-voice moments, strong opinions, surprising facts, conflict,
   emotional moments, story moments ("so this one time...").
 - **No overlapping clips. Spread picks across the whole video,** not all from one section.
 - **Captions:** 3 distinct variants per clip, each with a different wording and angle

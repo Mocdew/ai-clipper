@@ -165,6 +165,25 @@ def main() -> int:
     loud = json.loads((folder / "loudness.json").read_text())
     check(any(60 <= x < 70 for x in loud["peaks"]) and not any(x < 55 for x in loud["peaks"]),
           f"loudness peaks marked in 60-70 s ({len(loud['peaks'])} peaks)")
+    sig = json.loads((folder / "signals.json").read_text(encoding="utf-8")) if (folder / "signals.json").exists() else {}
+    check({"version", "hop", "start", "seconds", "series", "events", "skipped"} <= set(sig),
+          f"signals.json written with the expected keys ({sorted(sig)})")
+    series = sig.get("series") or {}
+    base_series = {"speech_rate", "speech_rate_z", "pitch_z", "pitch_range", "energy_z"}
+    check(base_series <= set(series) and all(len(series[k]) == sig.get("seconds") for k in base_series),
+          f"signals: cheap series, one value per second ({sorted(series)})")
+    check(all(isinstance(e.get("t"), (int, float)) and e.get("type") and 0 <= e.get("conf", -1) <= 1
+              for e in sig.get("events", [])), "signals: events have t/type/conf")
+    check("scene_cuts" not in sig.get("skipped", {}), f"signals: scene cuts ran ({sig.get('skipped')})")
+    pr = series.get("pitch_range") or [0]
+    check(max(pr[5:55]) < 1.0, "signals: the steady 440 Hz test tone has a flat pitch")
+    if a.lite:
+        check({"audio_events", "motion"} <= set(sig.get("skipped", {})), "signals: lite skips audio events and motion")
+    else:
+        check("motion" in series and ("laughter" in series or "audio_events" in sig.get("skipped", {})),
+              "signals: motion + audio events (or a logged skip) in normal mode")
+    p = run(["prepare", str(vid), "--out", str(folder), "--model", "tiny"], base)
+    check("PROGRESS signals 100.0% cached" in p.stdout, "signals cached on the second prepare")
 
     print("\n[4] transcript")
     p = run(["transcript", str(folder), "--rules", "--minutes", "1"], base)

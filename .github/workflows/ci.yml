@@ -58,4 +58,5 @@ jobs:
           echo "venv python: $VPY"
           "$VPY" tests/test_caches.py
           "$VPY" tests/test_bench.py
+          "$VPY" tests/test_signals.py
           "$VPY" tests/e2e_test.py --lite
