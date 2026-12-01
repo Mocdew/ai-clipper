@@ -144,12 +144,14 @@ def cmd_prepare(a) -> int:
     cfg = _cfg(a)
     folders = []
     for src in srcs:
-        out = Path(a.out).expanduser() if a.out else None
-        if out and len(srcs) > 1:
-            from .download import probe
-            from .util import slugify
-            out = out / slugify(probe(src)["title"])
         try:
+            out = Path(a.out).expanduser() if a.out else None
+            if out and len(srcs) > 1:
+                # Probe inside the try: one private or removed link must not
+                # stop the whole batch (#20).
+                from .download import probe
+                from .util import slugify
+                out = out / slugify(probe(src)["title"])
             folders.append(prepare_one(src, a, cfg, out))
         except ClipperError as e:
             if len(srcs) == 1:
@@ -302,7 +304,15 @@ def cmd_run(a) -> int:
     ok = 0
     for src in srcs:
         try:
-            out = Path(a.out).expanduser() if (a.out and len(srcs) == 1) else None
+            out = None
+            if a.out:
+                out = Path(a.out).expanduser()
+                if len(srcs) > 1:
+                    # Like cmd_prepare: batch output goes to one subfolder per
+                    # video instead of silently using ./clips-output (#20).
+                    from .download import probe
+                    from .util import slugify
+                    out = out / slugify(probe(src)["title"])
             f = prepare_one(src, a, cfg, out)
             trans = read_json(f / "transcript.json")
             loud = read_json(f / "loudness.json", {"peaks": []})
