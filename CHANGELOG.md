@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to this project are documented here. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+- Open-source community files: contributing guide, code of conduct, security policy,
+  issue and pull request templates, CI checks, sponsor links.
+
+## [0.4.0]
+
+- Lite mode for weak or older computers (smaller Whisper model, low priority, hardware
+  encoding, 720p).
+
+## [0.3.0]
+
+- Antigravity CLI and Gemini CLI support.
+
+## [0.2.0]
+
+- Transcription on the Apple Silicon GPU with mlx-whisper.
+
+## [0.1.0]
+
+- Initial release as a Claude Code plugin.

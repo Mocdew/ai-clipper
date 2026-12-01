@@ -1,0 +1,42 @@
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of `check`
+      description: Run `python3 scripts/clipper_cli.py check` (or `/ai-clipper:setup`) and paste the result.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: run_log.txt
+      description: Paste the relevant part of `clips-output/<name>/run_log.txt`. Remove anything private.
+      render: text
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS (Apple Silicon), macOS (Intel), Windows, Linux]
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: How do you run it?
+      options: [Claude Code, Antigravity CLI, Gemini CLI, Standalone CLI]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AI Clipper version
+      placeholder: "0.4.0"
