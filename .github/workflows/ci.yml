@@ -51,5 +51,9 @@ jobs:
         run: choco install ffmpeg-full -y
       - name: Set up environment
         run: python3 scripts/setup_env.py
-      - name: End-to-end test
-        run: python3 tests/e2e_test.py --lite
+      - name: End-to-end test (inside AI Clipper's venv)
+        shell: bash
+        run: |
+          VPY=$(python3 -c "import sys; sys.path.insert(0, 'scripts'); import setup_env; print(setup_env.venv_python())")
+          echo "venv python: $VPY"
+          "$VPY" tests/e2e_test.py --lite
