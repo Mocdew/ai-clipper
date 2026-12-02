@@ -10,6 +10,9 @@ All notable changes to this project are documented here. Versions follow
   `bench/cases/`. Reports precision@k, recall@k, hook error and length compliance, saves
   `bench/.work/results-<time>.json`, and `--compare` highlights regressions. Two synthetic
   cases run offline in CI.
+
+- Preserve completed LLM selections when a later transcript chunk hits an HTTP error, retrying transient responses before falling back to heuristic selection.
+
 - Add bold, minimal and boxed caption presets with per-setting overrides.
 
 - Renamed to **Clipsmith** (formerly AI Clipper). Plugin ID, install commands and the data folder are unchanged.

@@ -259,7 +259,8 @@ def main() -> int:
 
     print("\n[11] LLM JSON parsing with malformed responses (mocked)")
     sys.path.insert(0, str(ROOT / "scripts"))
-    from clipper.select import llm_pick, parse_llm_json
+    from clipper import select as select_module
+    from clipper.select import LLMRequestError, llm_pick, parse_llm_json
     bad = [
         'Sure! Here are the clips:\n```json\n[{"start": 12.5, "end": 40, "title": "A", "score": 9, "reason": "r", "captions": ["a","b","c"],},]\n```\nHope it helps!',
         "<think>hmm</think>{\"clips\": [{start: '1:05', end: '1:40', title: 'B', score: 8, captions: 'one caption'}]}",
@@ -288,6 +289,59 @@ def main() -> int:
     got = llm_pick(tr, loud, cfg, 2, "groq", caller=fake_caller)
     check(len(calls) == 2 and got[0]["title"] == "Retry worked", "LLM retry after unreadable reply")
     check("SELECTION RULES" in calls[0] and "Strong hook" in calls[0], "LLM prompt contains selection rules")
+
+    long_tr = {"segments": [{"words": [{"start": i * 3.0, "end": i * 3.0 + 1.0,
+                                             "word": chr(97 + i) * 30000}]} for i in range(3)]}
+    old_delays, old_sleep = select_module.LLM_RETRY_DELAYS, select_module.time.sleep
+    select_module.LLM_RETRY_DELAYS = (0.0, 0.0)
+    select_module.time.sleep = lambda _delay: None
+    try:
+        calls = []
+
+        def flaky_caller(prompt):
+            calls.append(prompt)
+            if len(calls) == 3:
+                raise LLMRequestError("groq returned HTTP 503", status_code=503)
+            if len(calls) == 4:
+                raise LLMRequestError("groq returned HTTP 429", status_code=429)
+            if len(calls) == 5:
+                return '[{"start": 80, "end": 110, "title": "Recovered chunk", "score": 8}]'
+            return json.dumps([{"start": len(calls) * 10, "end": len(calls) * 10 + 30,
+                                "title": f"Chunk {len(calls)}"}])
+
+        recovered = llm_pick(long_tr, {"peaks": []}, cfg, 3, "groq", caller=flaky_caller)
+        recovered_titles = [m["title"] for m in recovered]
+        check(len(calls) == 5 and recovered_titles == ["Chunk 1", "Chunk 2", "Recovered chunk"],
+              "LLM retries 5xx/429 and preserves earlier chunks")
+
+        calls = []
+
+        def permanent_caller(prompt):
+            calls.append(prompt)
+            if len(calls) == 2:
+                raise LLMRequestError("groq returned HTTP 400", status_code=400)
+            return json.dumps([{"start": len(calls) * 10, "end": len(calls) * 10 + 30,
+                                "title": f"Chunk {len(calls)}"}])
+
+        partial = llm_pick(long_tr, {"peaks": []}, cfg, 3, "groq", caller=permanent_caller)
+        partial_titles = [m["title"] for m in partial]
+        check(len(calls) == 3 and partial_titles == ["Chunk 1", "Chunk 3"],
+              "LLM skips a permanent chunk error without losing other results")
+
+        original_call_llm = select_module.call_llm
+
+        def failing_call(prompt, call_cfg, provider):
+            raise LLMRequestError("groq returned HTTP 400", status_code=400)
+
+        select_module.call_llm = failing_call
+        try:
+            fallback = select_module.pick_moments(tr, loud, cfg, 2, "groq")
+        finally:
+            select_module.call_llm = original_call_llm
+        check(fallback and fallback[0].get("captions"), "all LLM chunk failures use heuristic fallback")
+    finally:
+        select_module.LLM_RETRY_DELAYS = old_delays
+        select_module.time.sleep = old_sleep
 
     print("\n[12] batch mode (.txt with two local files)")
     vid2 = base / "second video.mp4"

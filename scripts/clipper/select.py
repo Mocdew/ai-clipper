@@ -11,6 +11,8 @@ import json
 import math
 import os
 import re
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .audio import loud_seconds
@@ -329,6 +331,31 @@ PROVIDERS = {
     "openai": {"base_url": "https://api.openai.com/v1", "model": "gpt-5.4-mini", "key_env": "OPENAI_API_KEY"},
 }
 
+LLM_RETRY_DELAYS = (1.0, 2.0)
+
+
+class LLMRequestError(ClipperError):
+    """An LLM HTTP response that may be retried based on its status code."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _call_with_retry(caller: Callable[[str], str], prompt: str, provider: str) -> str:
+    for attempt in range(len(LLM_RETRY_DELAYS) + 1):
+        try:
+            return caller(prompt)
+        except ClipperError as e:
+            status = e.status_code if isinstance(e, LLMRequestError) else None
+            retryable = status == 429 or (status is not None and 500 <= status < 600)
+            if not retryable or attempt == len(LLM_RETRY_DELAYS):
+                raise
+            delay = LLM_RETRY_DELAYS[attempt]
+            log(f"{provider} request failed ({e}); retrying in {delay:g}s.")
+            time.sleep(delay)
+    raise AssertionError("LLM retry loop exhausted without returning or raising")
+
 
 def parse_llm_json(text: str) -> list[dict]:
     """Pull a list of moments out of a messy LLM reply. Raises ValueError if hopeless."""
@@ -446,10 +473,11 @@ def call_llm(prompt: str, cfg: dict, provider: str) -> str:
     except requests.RequestException as e:
         raise ClipperError(f"Couldn't reach {provider}: {e}")
     if r.status_code == 404:
-        raise ClipperError(f"{provider} says model '{model}' doesn't exist. Set ai.model in clipper.yaml "
-                           "to a current model name from the provider's model list.")
+        raise LLMRequestError(f"{provider} says model '{model}' doesn't exist. Set ai.model in clipper.yaml "
+                              "to a current model name from the provider's model list.", status_code=404)
     if r.status_code >= 400:
-        raise ClipperError(f"{provider} returned HTTP {r.status_code}: {r.text[:300]}")
+        raise LLMRequestError(f"{provider} returned HTTP {r.status_code}: {r.text[:300]}",
+                              status_code=r.status_code)
     try:
         return r.json()["choices"][0]["message"]["content"] or ""
     except (ValueError, KeyError, IndexError):
@@ -457,7 +485,7 @@ def call_llm(prompt: str, cfg: dict, provider: str) -> str:
 
 
 def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
-             caller=None) -> list[dict]:
+             caller: Callable[[str], str] | None = None) -> list[dict]:
     """caller(prompt) -> str can be injected for testing."""
     lines = transcript_lines(transcript, loud)
     hours = (lines[-1]["end"] if lines else 0) >= 3600
@@ -477,16 +505,22 @@ def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
     per = n if len(chunks) == 1 else max(2, math.ceil(n * 1.5 / len(chunks)))
     for i, ch in enumerate(chunks):
         log(f"Asking {provider} for moments (part {i + 1}/{len(chunks)})...")
-        reply = caller(build_prompt(ch, cfg, per, hours))
-        try:
-            found += parse_llm_json(reply)
-        except ValueError as e:
-            log(f"Couldn't read the AI reply ({e}); retrying once with a stricter request.")
-            reply = caller(build_prompt(ch, cfg, per, hours) + "\n\nIMPORTANT: output must be a valid JSON array only.")
+        prompt = build_prompt(ch, cfg, per, hours)
+        for parse_attempt in range(2):
+            try:
+                reply = _call_with_retry(caller, prompt, provider)
+            except ClipperError as e:
+                log(f"AI request failed ({e}); skipping this part.")
+                break
             try:
                 found += parse_llm_json(reply)
-            except ValueError as e2:
-                log(f"Still unreadable ({e2}); skipping this part.")
+                break
+            except ValueError as e:
+                if parse_attempt == 0:
+                    log(f"Couldn't read the AI reply ({e}); retrying once with a stricter request.")
+                    prompt += "\n\nIMPORTANT: output must be a valid JSON array only."
+                else:
+                    log(f"Still unreadable ({e}); skipping this part.")
     if not found:
         raise ValueError("the AI returned no usable moments")
     return found
