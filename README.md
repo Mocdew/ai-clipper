@@ -263,6 +263,13 @@ with a thin outline. Choose `boxed` for a semi-transparent background or
 `bold` for the existing defaults. Explicit caption settings, such as
 `captions: {preset: boxed, font_size: 58}`, take precedence over the preset.
 
+To color the important words differently from the rest, set
+`captions: {keyword_color: "#00E5FF", keywords: [money, free]}`: numbers and
+the listed words (whole words, case-insensitive) get `keyword_color`, while
+the word being spoken still gets the karaoke `highlight_color`. Empty
+`keyword_color` (the default) turns the feature off, so existing captions
+look exactly as before.
+
 ## Troubleshooting
 
 | Problem | Fix |

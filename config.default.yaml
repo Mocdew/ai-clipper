@@ -117,6 +117,10 @@ captions:
   # Colors as #RRGGBB.
   color: "#FFFFFF"
   highlight_color: "#FFE600"
+  # Highlight numbers and extra words in a different color. Empty = off, so
+  # the default look is unchanged; set a color to enable, e.g. "#00E5FF".
+  keyword_color: ""
+  keywords: []   # extra words to always highlight (whole words, case-insensitive)
   outline_color: "#000000"
   outline: 7
   shadow: 2
