@@ -27,6 +27,8 @@ All notable changes to this project are documented here. Versions follow
   `bench/.work/results-<time>.json`, and `--compare` highlights regressions. Two synthetic
   cases run offline in CI.
 - Add bold, minimal and boxed caption presets with per-setting overrides.
+- Fix `post_queue.csv` cells starting with `@`, `=`, `+` or `-` showing `#NAME?` or being
+  evaluated as formulas in Excel; such cells now start with `'` (#22).
 
 - Renamed to **Clipsmith** (formerly AI Clipper). Plugin ID, install commands and the data folder are unchanged.
 - Open-source community files: contributing guide, code of conduct, security policy,
