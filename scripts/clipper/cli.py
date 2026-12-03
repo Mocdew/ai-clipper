@@ -132,6 +132,9 @@ def prepare_one(src: str, a, cfg: dict, out: Path | None) -> Path:
     log.progress("loudness", 0)
     loud = compute_loudness(wav, out, offset, force=a.force)
     trans = transcribe(wav, out, cfg, offset, meta["window"][1] - meta["window"][0], force=a.force)
+    from .signals import build_signals
+    from .transcribe import all_words
+    build_signals(out, meta, cfg, all_words(trans), loud, wav, force=a.force)
     n_words = sum(len(s.get("words", [])) for s in trans["segments"])
     log.progress("done", 100, f"prepared in {int(time.time() - t0)}s")
     log(f"Prepared: {n_words} words, {len(loud['peaks'])} loud seconds. Folder: {out}")
@@ -174,7 +177,7 @@ def cmd_status(a) -> int:
 
 
 def cmd_transcript(a) -> int:
-    from .select import SELECTION_RULES, chunk_lines, format_line, transcript_lines
+    from .select import MARKS_LEGEND, SELECTION_RULES, chunk_lines, format_line, transcript_lines
     f = _folder(a.folder)
     cfg = _cfg(a, f)
     trans = read_json(f / "transcript.json")
@@ -182,7 +185,7 @@ def cmd_transcript(a) -> int:
     meta = read_json(f / "meta.json", {})
     if not trans:
         raise ClipperError("No transcript yet. Run prepare first (it may still be running).")
-    lines = transcript_lines(trans, loud)
+    lines = transcript_lines(trans, loud, signals=read_json(f / "signals.json"))
     if not lines:
         raise ClipperError("The transcript is empty (no speech detected).")
     hours = lines[-1]["end"] >= 3600
@@ -210,7 +213,7 @@ def cmd_transcript(a) -> int:
         if a.rules:
             print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
                 min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
-        print("# Times are seconds in the video as [mm:ss] / [h:mm:ss]. 🔊 LOUD = loudness peak, 😂 LAUGH = laughter.")
+        print("# Times are seconds in the video as [mm:ss] / [h:mm:ss]. " + MARKS_LEGEND + ".")
     for i in idx:
         ch = chunks[i]
         print(f"\n=== CHUNK {i + 1}/{len(chunks)}  [{fmt_time(ch[0]['start'], hours)} - {fmt_time(ch[-1]['end'], hours)}] ===")
@@ -239,7 +242,8 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     write_json(f / "moments_final.json", clean)
     if getattr(a, "dry_run", False):
         for m in clean:
-            print(f"{fmt_time(m['start'])}-{fmt_time(m['end'])} ({m['duration']:.0f}s) {m['score']} {m['title']}")
+            when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (m.get("segments") or [[m["start"], m["end"]]]))
+            print(f"{when} ({m['duration']:.0f}s) {m['score']} {m['title']}")
         return {"clips": clean}
     if getattr(a, "force", False):
         for old in (f / "clips").glob("*.mp4"):
@@ -255,8 +259,9 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     data = write_outputs(f, meta, rendered, cfg, warns)
     print(f"\nDONE: {len(rendered)} clips in {f / 'clips'}")
     for i, c in enumerate(rendered, 1):
-        print(f"  {i:02d}. [{c['score']}] {c['title']}  ({fmt_time(c['start'])}-{fmt_time(c['end'])}, "
-              f"{c['duration']:.0f}s, {c['reframe']}) - {c['reason']}")
+        when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
+        tight = f", tightened -{c['tightened_seconds']:.1f}s" if c.get("tightened_seconds", 0) >= 0.05 else ""
+        print(f"  {i:02d}. [{c['score']}] {c['title']}  ({when}, {c['duration']:.0f}s{tight}, {c['reframe']}) - {c['reason']}")
     print(f"Review: {f / 'review.html'}")
     print(f"Queue:  {f / 'post_queue.csv'}")
     return data
@@ -288,7 +293,7 @@ def cmd_select(a) -> int:
     mode = a.ai or (cfg.get("ai") or {}).get("provider") or "heuristic"
     trans = read_json(f / "transcript.json")
     loud = read_json(f / "loudness.json", {"peaks": []})
-    moments = pick_moments(trans, loud, cfg, n, mode)
+    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"))
     out = f / "moments.json"
     write_json(out, moments)
     print(f"Wrote {len(moments)} moments to {out}")
@@ -316,7 +321,8 @@ def cmd_run(a) -> int:
             f = prepare_one(src, a, cfg, out)
             trans = read_json(f / "transcript.json")
             loud = read_json(f / "loudness.json", {"peaks": []})
-            moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode)
+            moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode,
+                                   signals=read_json(f / "signals.json"))
             write_json(f / "moments.json", moments)
             a.clips = n
             _finish_render(f, moments, cfg, a)

@@ -189,8 +189,8 @@ def find_cases(cases_dir: Path) -> list[dict]:
     return [load_case(d) for d in dirs]
 
 
-def prepare_synthetic(case: dict, folder: Path) -> None:
-    """Write meta.json, transcript.json and loudness.json for a synthetic case (no video)."""
+def prepare_synthetic(case: dict, folder: Path, cfg: dict | None = None) -> None:
+    """Write meta.json, transcript.json, loudness.json and signals.json for a synthetic case (no video)."""
     syn = case.get("synthetic") or {}
     seconds = float(syn.get("seconds", 180))
     a = parse_time(case.get("start")) or 0.0
@@ -208,12 +208,16 @@ def prepare_synthetic(case: dict, folder: Path) -> None:
                                       "duration": seconds, "window": [a, b], "source_offset": 0.0})
     write_json(folder / "transcript.json", trans)
     write_json(folder / "loudness.json", {"offset": a, "peaks": peaks})
+    # Only the transcript-based signals can run here (no audio or video file).
+    from .signals import build_signals
+    from .transcribe import all_words
+    build_signals(folder, read_json(folder / "meta.json"), cfg or {}, all_words(trans), None, None)
 
 
 def prepare_case(case: dict, folder: Path, cfg: dict, force: bool = False) -> None:
     """Prepare a case into its work folder. Real videos reuse prepare's caches."""
     if str(case["source"]).lower() == "synthetic":
-        prepare_synthetic(case, folder)
+        prepare_synthetic(case, folder, cfg)
         return
     from .cli import prepare_one
     src = str(case["source"])
@@ -242,14 +246,15 @@ def select_case(folder: Path, cfg: dict, mode: str, k: int, moments_file: Path |
     meta = read_json(folder / "meta.json", {})
     if not trans:
         raise ClipperError(f"No transcript in {folder}.")
+    signals = read_json(folder / "signals.json")
     if mode == "file":
         raw = load_moments(moments_file)
     elif mode == "heuristic":
-        raw = heuristic_pick(trans, loud, cfg, k)
+        raw = heuristic_pick(trans, loud, cfg, k, signals)
     else:
         # Same over-ask as `run`; no silent heuristic fallback, so the score is the LLM's own.
         try:
-            raw = llm_pick(trans, loud, cfg, k * 2, mode)
+            raw = llm_pick(trans, loud, cfg, k * 2, mode, signals=signals)
         except ValueError as e:
             raise ClipperError(f"{mode} returned no usable moments ({e}).")
     return snap_moments(raw, all_words(trans), cfg, meta.get("window"), n=k)

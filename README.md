@@ -152,6 +152,27 @@ More extras Claude understands: `blur` (full frame over a blurred background),
 `fast` (smaller Whisper model), `at least 30 seconds`, a local file path instead of a URL,
 or a `.txt` file with one link per line to clip several videos in one go.
 
+### Tighter clips and joined moments
+
+Clipsmith cuts filler words ("um", "uh", and "you know" / "I mean" between pauses) and
+shortens pauses longer than 0.45 s inside every clip, and the captions follow the cuts.
+`review.html` shows how much each clip was tightened. To turn it off or change the word list,
+add a `tighten:` section to `clipper.yaml` (see `config.default.yaml`):
+
+```yaml
+tighten:
+  enabled: false
+```
+
+When the setup and the payoff of a moment are far apart, Claude can join up to 3 parts of
+the video into one clip (for example a question at 12:40 and its answer at 14:05). It only
+does this when the joined clip still makes sense on its own. In `moments.json` such a clip
+has a `segments` list:
+
+```json
+{"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
+```
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -181,6 +202,17 @@ Defaults live in [`config.default.yaml`](config.default.yaml), every setting com
 in plain English. To change one, create `clipper.yaml` in the folder you work from and copy
 just the lines you want to change. Campaign files override both.
 
+## Signal map
+
+While preparing, Clipsmith also writes `signals.json` in the clip folder: per-second talking
+speed, voice pitch, loudness, laughter / applause / cheering / music, and scene cuts with a
+motion level. They become marks in the transcript (`😂 LAUGH`, `👏 APPLAUSE`, `⚡ FAST`,
+`↑ PITCH`, `✂ CUT`) and feed the no-AI heuristic. Everything runs on your computer. The sound
+recognizer is [CED-tiny](https://huggingface.co/mispeech/ced-tiny) (Apache-2.0, 7 MB), downloaded
+once into the data folder and checked against a fixed checksum; if it can't be used, laughter is
+read from the transcript as before. Turn signals on or off one by one under `signals:` in
+`clipper.yaml`.
+
 ## Weak or older computers (lite mode)
 
 Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
@@ -192,6 +224,7 @@ switches to **lite** mode automatically:
 - 720p downloads, and face tracking checks one frame per second
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
+- No laughter/applause model and no motion signal (laughter is read from the transcript)
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips
 are a little softer (cropped from 720p). `probe` and `check` say which mode is active. To
@@ -224,7 +257,8 @@ python3 scripts/clipper_cli.py run "<url-or-file>" --clips 5 --ai gemini    # ne
 python3 scripts/clipper_cli.py run "<url-or-file>" --clips 5 --ai openai    # needs OPENAI_API_KEY
 ```
 
-`heuristic` uses loudness, laughter, strong words and speech density, with no AI.
+`heuristic` uses loudness, laughter, applause, pitch, talking speed, strong words and speech
+density, with no AI (weights in `HEURISTIC_WEIGHTS` at the top of `scripts/clipper/select.py`).
 The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.model` or
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
 Step by step: `prepare`, `transcript`, `select`, `render`. See `clipper_cli.py --help`.
@@ -296,6 +330,7 @@ claude plugin validate .
 agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/plugin.json)
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
+python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

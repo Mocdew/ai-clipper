@@ -25,6 +25,7 @@ LITE_PRESET = {
     "max_height": 720,             # smaller download, cheaper decoding
     "face": {"sample_every": 1.0},
     "video": {"encoder": "auto", "preset": "superfast"},
+    "signals": {"audio_events": False, "motion": False},  # keep only the cheap signals
 }
 
 WEAK_THREADS = 4

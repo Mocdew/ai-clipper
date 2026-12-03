@@ -90,7 +90,9 @@ Add `--force` only to redo everything.
 
 1. `CLI transcript "<folder>" --rules [--campaign ..]` prints a header (duration, chunk
    count, clip length limits, campaign brief and banned words), the selection rules, and
-   chunk 1..N of `[mm:ss] text` lines. `🔊 LOUD` marks loudness peaks, `😂 LAUGH` laughter.
+   chunk 1..N of `[mm:ss] text` lines. Marks: `🔊 LOUD` loudness peak, `😂 LAUGH` laughter,
+   `👏 APPLAUSE` applause or cheering, `⚡ FAST` unusually fast talking, `↑ PITCH` a raised
+   voice, `✂ CUT` a camera/scene cut. They are clues, not verdicts: the words still decide.
    If the output is too long to read at once, print chunks one by one with `--chunk 1`,
    `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
 2. Choose the best N moments following these rules:
@@ -104,9 +106,16 @@ Add `--force` only to redo everything.
   before, 0.5 s after) and nearby sentence boundaries, but aim for clean sentence edges.
 - **Avoid** ad reads/sponsor segments, dead air, repeated content, and anything that contains
   a banned word. Follow the campaign brief exactly (topics, tone, what to feature).
-- **Score high:** loud peaks, laughter, strong opinions, surprising facts, conflict,
+- **Score high:** loud peaks, laughter, applause, fast or raised-voice moments, strong opinions, surprising facts, conflict,
   emotional moments, story moments ("so this one time...").
 - **No overlapping clips. Spread picks across the whole video,** not all from one section.
+- **Joining parts (use sparingly):** most clips are one continuous stretch. When the setup
+  and the payoff are far apart (a question at 12:40, the answer at 14:05), you may join up to
+  3 segments into one clip with `"segments"` (below). Only do it when the joined clip reads
+  naturally with no missing context, and say so in `reason`. The total length must still be
+  within min/max.
+- **Fillers and pauses are cut automatically** ("um", "uh", "you know" between pauses, and
+  pauses longer than ~0.45 s), so don't skip a great moment because the speaker hesitates.
 - **Captions:** 3 distinct variants per clip, each with a different wording and angle
   (e.g. curiosity hook / bold quote or claim / question to the viewer). Short, natural,
   no clickbait lies. Don't add hashtags or @mentions: the campaign's required mentions and
@@ -122,6 +131,16 @@ Add `--force` only to redo everything.
 ]
 ```
 
+A joined clip adds `segments`, in time order; `start`/`end` are then the first segment's
+start and the last one's end:
+
+```json
+  {"start": 754.2, "end": 861.0, "segments": [[754.2, 770.0], [842.5, 861.0]],
+   "title": "The answer came 90 seconds later", "score": 8,
+   "reason": "Joined: question at 12:34 + answer at 14:02; reads naturally without the tangent between",
+   "captions": ["...", "...", "..."]}
+```
+
 `start`/`end` are seconds in the video (convert `[1:02:03]` to 3723). `score` is 1-10.
 Titles are short (they become file names). Pick exactly N unless the video doesn't have N
 good moments; then pick fewer and say why.
@@ -135,7 +154,8 @@ too. It prints `WARNING:` lines when it had to adjust a moment (too long, overla
 banned word). If a moment was dropped and the user wanted N clips, pick a replacement,
 update moments.json and render again (finished clips are cached).
 
-Use `--dry-run` to see the snapped start/end times without rendering.
+Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
+The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.

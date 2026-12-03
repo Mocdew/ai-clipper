@@ -23,16 +23,49 @@ SELECTION RULES
 - Length between {min_s} and {max_s} seconds.
 - Never start or end mid-sentence (times are snapped to word boundaries automatically, with 0.3 s padding before and 0.5 s after).
 - Avoid ad reads/sponsor segments, dead air, repeated content, and anything containing banned words. Follow the campaign brief.
-- Loud peaks (marked LOUD), laughter, strong opinions, surprising facts, conflict, emotional moments and story moments score high.
+- Loud peaks (LOUD), laughter (LAUGH), applause or cheering (APPLAUSE), fast excited talking (FAST), a raised voice (PITCH), strong opinions, surprising facts, conflict, emotional moments and story moments score high.
 - No overlapping clips. Spread picks across the whole video, not all from one section.
+- Most clips are one continuous stretch. If the setup and the payoff are far apart, you may join up to 3 segments into one clip (in time order, total length still {min_s}-{max_s} s). Only do this when the joined clip reads naturally with no missing context, and say so in reason. Filler words (um, uh) and long pauses are cut automatically.
 - Captions: 3 distinct variants per clip (different wording and angle: e.g. a curiosity hook, a bold quote/claim, a question to the viewer). Do NOT add hashtags or @mentions yourself; the required ones are added automatically.
 """
+
+MARKS_LEGEND = ("🔊 LOUD = loudness peak, 😂 LAUGH = laughter, 👏 APPLAUSE = applause/cheering, "
+                "⚡ FAST = unusually fast talking, ↑ PITCH = raised voice, ✂ CUT = camera/scene cut")
 
 MOMENT_SCHEMA = """\
 Output a JSON array, best clip first:
 [{"start": 754.2, "end": 801.0, "title": "Short punchy title", "score": 9,
   "reason": "why this will hold attention", "captions": ["variant 1", "variant 2", "variant 3"]}]
-start/end are seconds in the video (decimals ok). score is 1-10."""
+start/end are seconds in the video (decimals ok). score is 1-10.
+To join parts of the video into one clip, add "segments": [[754.2, 770.0], [842.5, 861.0]]
+(up to 3, in time order); start/end are then the first segment's start and the last one's end."""
+
+# Every weight the no-AI heuristic uses, in one place. A candidate clip's score is the sum of
+# weight x feature. Features marked [signals] come from signals.json and are 0 without it.
+HEURISTIC_WEIGHTS = {
+    # transcript + loudness (the original heuristic)
+    "loud": 1.6,          # loudness-peak seconds per 10 s of clip
+    "laugh": 1.2,         # laughs: model laughter events when available, else "haha"/"(laughs)" in the text
+    "hot_word": 0.6,      # each strong word (never, insane, million, ...)
+    "question": 0.4,      # each "?"
+    "exclaim": 0.5,       # each "!"
+    "digits": 0.4,        # sqrt(number of digits): numbers make concrete claims
+    "hook": 1.5,          # a strong word or question in the first 12 words
+    "dead_air": -2.5,     # under 1.4 words per second
+    "ad": -8.0,           # sponsor read / "use code" / "subscribe"
+    # [signals]
+    "applause": 1.0,      # applause or cheering events in the clip (max 3)
+    "fast_speech": 1.0,   # share of seconds where speech_rate_z > 1.5
+    "pitch_jump": 1.5,    # share of seconds where pitch_z > 1.5 (raised, excited voice)
+    "animated": 0.8,      # pitch range vs the video's typical range: -1 (flat) .. +1 (lively)
+    "energy_hook": 0.6,   # mean energy_z of the first 3 s, clipped to -1..2 (strong opening)
+    "motion": 0.5,        # mean motion z-score, clipped to -1..2 (action on screen)
+    "cuts": 0.2,          # scene cuts per 10 s, max 2 (visual variety)
+    "music": -1.5,        # share of seconds where music > 0.5 (intros, breaks, copyright risk)
+}
+# Thresholds for transcript marks and features.
+FAST_Z = 1.5
+PITCH_Z = 1.5
 
 LAUGH_RE = re.compile(r"\b(ha(ha)+|lol|lmao|\(laugh\w*\)|\[laugh\w*\]|laughing|laughter)\b", re.I)
 SENT_END_RE = re.compile(r"[.!?…][\"')\]]*$")
@@ -44,8 +77,13 @@ HOT_WORDS = re.compile(r"\b(never|always|crazy|insane|secret|truth|nobody|everyo
 
 
 # ---------------------------------------------------------------- transcript
-def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0) -> list[dict]:
-    """Group words into readable lines of up to ~max_line_s seconds, broken at sentence ends."""
+def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, signals: dict | None = None) -> list[dict]:
+    """Group words into readable lines of up to ~max_line_s seconds, broken at sentence ends.
+
+    Marks come from loudness and the text, plus signals.json when given: model-detected
+    laughter/applause, fast speech, raised pitch and scene cuts."""
+    from .signals import SignalView
+    sv = SignalView(signals)
     lines, cur = [], []
     for seg in transcript.get("segments", []):
         words = seg.get("words") or []
@@ -69,8 +107,17 @@ def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0) -> 
         n_loud = loud_seconds(loud, math.floor(a), math.ceil(b))
         if n_loud:
             marks.append("🔊 LOUD" + ("x%d" % n_loud if n_loud > 1 else ""))
-        if LAUGH_RE.search(text):
+        if LAUGH_RE.search(text) or sv.count("laughter", a, b):
             marks.append("😂 LAUGH")
+        if sv.count(("applause", "cheer"), a, b):
+            marks.append("👏 APPLAUSE")
+        # Line averages: a single fast or high second inside a 14 s line is noise.
+        if sv.mean("speech_rate_z", a, b) > FAST_Z:
+            marks.append("⚡ FAST")
+        if sv.mean("pitch_z", a, b) > PITCH_Z:
+            marks.append("↑ PITCH")
+        if sv.count("scene_cut", a, b):
+            marks.append("✂ CUT")
         out.append({"start": a, "end": b, "text": text, "marks": marks})
     return out
 
@@ -139,6 +186,103 @@ def _bounds(words, si, ei, pad_before=0.3, pad_after=0.5):
     return max(0.0, start), end
 
 
+MAX_SEGMENTS = 3
+MIN_SEGMENT_SECONDS = 1.5
+
+
+def moment_spans(m: dict) -> list[list[float]]:
+    """The stretches of video a moment plays: its segments, or [start, end]."""
+    return m.get("segments") or [[m["start"], m["end"]]]
+
+
+def spans_overlap(m1: dict, m2: dict, margin: float = 1.0) -> bool:
+    return any(a1 < b2 + margin and a2 < b1 + margin
+               for a1, b1 in moment_spans(m1) for a2, b2 in moment_spans(m2))
+
+
+def _parse_segments(raw) -> list[tuple[float, float]] | None:
+    """[[start, end], ...] or [{"start":..,"end":..}, ...] -> [(s, e)], or None."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for seg in raw:
+        try:
+            if isinstance(seg, dict):
+                s, e = parse_time(seg.get("start")), parse_time(seg.get("end"))
+            else:
+                s, e = parse_time(seg[0]), parse_time(seg[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if s is not None and e is not None:
+            out.append((min(s, e), max(s, e)))
+    return out or None
+
+
+def _snap_segments(segs, words, lo, hi, max_s, k, warnings) -> list[tuple[int, int, float, float]]:
+    """Snap each segment to sentence boundaries, in time order, merging parts that touch,
+    at most MAX_SEGMENTS, total no longer than max_s. Returns [(si, ei, start, end)]."""
+    segs = sorted((max(s, lo), min(e, hi)) for s, e in segs)
+    usable = [(s, e) for s, e in segs if e - s >= MIN_SEGMENT_SECONDS]
+    if len(usable) < len(segs):
+        warnings.append(f"Moment {k + 1}: dropped {len(segs) - len(usable)} segment(s) shorter than "
+                        f"{MIN_SEGMENT_SECONDS:.1f}s or outside the time range.")
+    parts: list[list] = []
+    for s, e in usable:
+        si, ei = _start_index(words, s), _end_index(words, e)
+        if ei < si:
+            ei = si
+        if parts and si <= parts[-1][1] + 1:
+            parts[-1][1] = max(parts[-1][1], ei)   # overlapping/touching parts become one
+        else:
+            parts.append([si, ei])
+    # Parts whose snapped bounds touch also merge (less than 1 s apart is not worth a splice).
+    merged: list[list] = []
+    for si, ei in parts:
+        if merged and _bounds(words, si, ei)[0] - _bounds(words, *merged[-1])[1] < 1.0:
+            merged[-1][1] = max(merged[-1][1], ei)
+        else:
+            merged.append([si, ei])
+    if len(merged) > MAX_SEGMENTS:
+        warnings.append(f"Moment {k + 1} has {len(merged)} segments; only the first {MAX_SEGMENTS} are used.")
+        merged = merged[:MAX_SEGMENTS]
+    out = [(si, ei, *_bounds(words, si, ei)) for si, ei in merged]
+    # Too long in total: shorten the last part at a sentence end, or drop it.
+    while len(out) > 1 and sum(b - a for _, _, a, b in out) > max_s:
+        si, ei, a, _ = out[-1]
+        room = max_s - sum(b - a for _, _, a, b in out[:-1])
+        fit = [i for i in range(si, ei + 1) if words[i]["end"] + 0.5 - a <= room]
+        ends = [i for i in fit if _is_sentence_end(words, i)]
+        if ends and words[ends[-1]]["end"] - a >= MIN_SEGMENT_SECONDS:
+            out[-1] = (si, ends[-1], *_bounds(words, si, ends[-1]))
+            warnings.append(f"Moment {k + 1}: joined parts were longer than {max_s:.0f}s; "
+                            "shortened the last part.")
+            break
+        warnings.append(f"Moment {k + 1}: joined parts were longer than {max_s:.0f}s; dropped the last part.")
+        out.pop()
+    return out
+
+
+def _moment_record(m: dict, a: float, b: float, duration: float, text: str, banned: list[str],
+                   warnings: list[str], segments: list | None = None) -> dict:
+    hits = [bw for bw in banned if re.search(r"\b" + re.escape(bw) + r"\b", text.lower())]
+    caps = [str(c).strip() for c in (m.get("captions") or []) if str(c).strip()]
+    title = str(m.get("title") or text[:60]).strip()
+    while len(caps) < 3:
+        caps.append([title, text[:120], f"{title} 👀"][len(caps)])
+    try:
+        score = float(m.get("score", 5))
+    except (TypeError, ValueError):
+        score = 5.0
+    rec = {"start": round(a, 2), "end": round(b, 2), "duration": round(duration, 2),
+           "title": title, "score": round(score, 1), "reason": str(m.get("reason") or "").strip(),
+           "captions": caps[:3], "text": text, "banned_hits": hits}
+    if segments:
+        rec["segments"] = segments
+    if hits:
+        warnings.append(f"'{title}' contains banned word(s): {', '.join(hits)}.")
+    return rec
+
+
 def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list[float] | None = None,
                  n: int | None = None) -> tuple[list[dict], list[str]]:
     """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings)."""
@@ -159,6 +303,24 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             continue
         if e < s:
             s, e = e, s
+        parts = None
+        raw_segs = _parse_segments(m.get("segments"))
+        if raw_segs:
+            parts = _snap_segments(raw_segs, words, lo, hi, max_s, k, warnings)
+            if parts and len(parts) == 1:
+                s, e = parts[0][2], parts[0][3]
+                parts = None
+            elif not parts:
+                warnings.append(f"Moment {k + 1} has no usable segments; using its start/end instead.")
+        if parts:
+            total = sum(b - a for _, _, a, b in parts)
+            if total < min_s:
+                warnings.append(f"Moment {k + 1} ({fmt_time(parts[0][2])}) joins to only {total:.0f}s "
+                                f"(min {min_s:.0f}s); kept anyway.")
+            text = " … ".join(" ".join(w["word"] for w in words[si:ei + 1]) for si, ei, _, _ in parts)
+            cleaned.append(_moment_record(m, parts[0][2], parts[-1][3], total, text, banned, warnings,
+                                          segments=[[round(a, 2), round(b, 2)] for _, _, a, b in parts]))
+            continue
         s, e = max(s, lo), min(e, hi)
         if e - s < 2:
             warnings.append(f"Moment {k + 1} ({fmt_time(s)}) is outside the video/time range; skipped.")
@@ -185,24 +347,11 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             if b - a < min_s:
                 warnings.append(f"Moment {k + 1} ({fmt_time(a)}) is only {b - a:.0f}s (min {min_s:.0f}s); kept anyway.")
         text = " ".join(w["word"] for w in words[si:ei + 1])
-        hits = [bw for bw in banned if re.search(r"\b" + re.escape(bw) + r"\b", text.lower())]
-        caps = [str(c).strip() for c in (m.get("captions") or []) if str(c).strip()]
-        title = str(m.get("title") or text[:60]).strip()
-        while len(caps) < 3:
-            caps.append([title, text[:120], f"{title} 👀"][len(caps)])
-        try:
-            score = float(m.get("score", 5))
-        except (TypeError, ValueError):
-            score = 5.0
-        cleaned.append({"start": round(a, 2), "end": round(b, 2), "duration": round(b - a, 2),
-                        "title": title, "score": round(score, 1), "reason": str(m.get("reason") or "").strip(),
-                        "captions": caps[:3], "text": text, "banned_hits": hits})
-        if hits:
-            warnings.append(f"'{title}' contains banned word(s): {', '.join(hits)}.")
+        cleaned.append(_moment_record(m, a, b, b - a, text, banned, warnings))
     cleaned.sort(key=lambda x: -x["score"])
     chosen: list[dict] = []
     for m in cleaned:
-        clash = next((c for c in chosen if m["start"] < c["end"] + 1 and c["start"] < m["end"] + 1), None)
+        clash = next((c for c in chosen if spans_overlap(m, c)), None)
         if clash:
             warnings.append(f"'{m['title']}' overlaps '{clash['title']}'; dropped the lower-scored one.")
             continue
@@ -222,8 +371,30 @@ def _sentences(words: list[dict]) -> list[tuple[int, int]]:
     return out
 
 
-def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int) -> list[dict]:
+def signal_features(sv, a: float, b: float) -> dict:
+    """The [signals] features of HEURISTIC_WEIGHTS for the clip a..b (all 0 without signals)."""
+    if not sv:
+        return {}
+    f = {}
+    f["applause"] = min(3, sv.count(("applause", "cheer"), a, b))
+    f["fast_speech"] = sv.share_above("speech_rate_z", FAST_Z, a, b)
+    f["pitch_jump"] = sv.share_above("pitch_z", PITCH_Z, a, b)
+    if sv.has("pitch_range") and sv.median_range > 0:
+        f["animated"] = max(-1.0, min(1.0, sv.mean("pitch_range", a, b) / sv.median_range - 1))
+    if sv.has("energy_z"):
+        f["energy_hook"] = max(-1.0, min(2.0, sv.mean("energy_z", a, min(b, a + 3))))
+    if sv.has("motion"):
+        f["motion"] = max(-1.0, min(2.0, sv.mean("motion_z", a, b)))
+    f["cuts"] = min(2.0, sv.count("scene_cut", a, b) / max(1.0, (b - a) / 10))
+    f["music"] = sv.share_above("music", 0.5, a, b)
+    return f
+
+
+def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dict | None = None) -> list[dict]:
+    from .signals import SignalView
     from .transcribe import all_words
+    W = HEURISTIC_WEIGHTS
+    sv = SignalView(signals)
     words = all_words(transcript)
     if not words:
         raise ClipperError("No speech found in the transcript.")
@@ -253,16 +424,21 @@ def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int) -> list[dict
         dur = b - a
         n_words = best_end - si + 1
         first = " ".join(w["word"] for w in words[si:min(si + 12, best_end + 1)])
+        laughs = len(LAUGH_RE.findall(low))
+        if sv.has_audio_events:
+            laughs = max(laughs, min(3, sv.count("laughter", a, b)))
         score = 0.0
-        score += 1.6 * loud_seconds(loud, a, b) / max(1.0, dur / 10)
-        score += 1.2 * len(LAUGH_RE.findall(low))
-        score += 0.6 * len(HOT_WORDS.findall(low))
-        score += 0.4 * low.count("?") + 0.5 * low.count("!")
-        score += 0.4 * len(re.findall(r"\d", low)) ** 0.5
-        score += 1.5 if (HOT_WORDS.search(first) or "?" in first) else 0
+        score += W["loud"] * loud_seconds(loud, a, b) / max(1.0, dur / 10)
+        score += W["laugh"] * laughs
+        score += W["hot_word"] * len(HOT_WORDS.findall(low))
+        score += W["question"] * low.count("?") + W["exclaim"] * low.count("!")
+        score += W["digits"] * len(re.findall(r"\d", low)) ** 0.5
+        score += W["hook"] if (HOT_WORDS.search(first) or "?" in first) else 0
         wps = n_words / max(dur, 1)
-        score -= 2.5 if wps < 1.4 else 0  # dead air
-        score -= 8 if AD_RE.search(low) else 0
+        score += W["dead_air"] if wps < 1.4 else 0
+        score += W["ad"] if AD_RE.search(low) else 0
+        for k, v in signal_features(sv, a, b).items():
+            score += W[k] * v
         cands.append({"start": a, "end": b, "si": si, "ei": best_end, "raw": score, "text": text})
     if not cands:
         raise ClipperError(f"No stretch of speech between {min_s:.0f} and {max_s:.0f} seconds was found. "
@@ -293,7 +469,7 @@ def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int) -> list[dict
         hook = max(sents_txt[:3], key=lambda s: len(HOT_WORDS.findall(s)) + ("?" in s), default=c["text"])
         title = _title(hook)
         out.append({"start": c["start"], "end": c["end"], "title": title, "score": round(sc, 1),
-                    "reason": "heuristic: " + _reason(c, loud),
+                    "reason": "heuristic: " + _reason(c, loud, sv),
                     "captions": [hook[:140], f"Wait for the end... {title.lower()} 😳",
                                  f"Do you agree? \"{_title(sents_txt[-1], 10)}\""]})
     return out
@@ -305,13 +481,19 @@ def _title(text: str, n_words: int = 7) -> str:
     return (t[:1].upper() + t[1:]) if t else "Clip"
 
 
-def _reason(c: dict, loud: dict) -> str:
+def _reason(c: dict, loud: dict, sv=None) -> str:
     bits = []
     nl = loud_seconds(loud, c["start"], c["end"])
     if nl:
         bits.append(f"{nl} loud seconds")
-    if LAUGH_RE.search(c["text"]):
+    if LAUGH_RE.search(c["text"]) or (sv and sv.count("laughter", c["start"], c["end"])):
         bits.append("laughter")
+    if sv and sv.count(("applause", "cheer"), c["start"], c["end"]):
+        bits.append("applause")
+    if sv and sv.share_above("pitch_z", PITCH_Z, c["start"], c["end"]) > 0.1:
+        bits.append("raised voice")
+    if sv and sv.share_above("speech_rate_z", FAST_Z, c["start"], c["end"]) > 0.1:
+        bits.append("fast talking")
     hw = len(HOT_WORDS.findall(c["text"]))
     if hw:
         bits.append(f"{hw} strong words")
@@ -392,17 +574,23 @@ def parse_llm_json(text: str) -> list[dict]:
             continue
         s = item.get("start", item.get("start_time", item.get("from")))
         e = item.get("end", item.get("end_time", item.get("to")))
+        segs = _parse_segments(item.get("segments") or item.get("parts"))
         try:
             s, e = parse_time(s), parse_time(e)
         except (TypeError, ValueError):
-            continue
+            s = e = None
+        if (s is None or e is None) and segs:
+            s, e = segs[0][0], segs[-1][1]
         if s is None or e is None:
             continue
         caps = item.get("captions") or item.get("caption") or []
         if isinstance(caps, str):
             caps = [caps]
-        out.append({"start": s, "end": e, "title": item.get("title") or "", "score": item.get("score", 5),
-                    "reason": item.get("reason") or item.get("why") or "", "captions": caps})
+        mo = {"start": s, "end": e, "title": item.get("title") or "", "score": item.get("score", 5),
+              "reason": item.get("reason") or item.get("why") or "", "captions": caps}
+        if segs:
+            mo["segments"] = [list(x) for x in segs]
+        out.append(mo)
     if not out:
         raise ValueError("JSON had no usable moments")
     return out
@@ -418,7 +606,7 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
     if camp.get("banned_words"):
         parts.append("BANNED WORDS (never pick a moment containing these): " + ", ".join(camp["banned_words"]))
     parts.append(MOMENT_SCHEMA)
-    parts.append("Reply with ONLY the JSON array.\n\nTRANSCRIPT ([time] text, LOUD = loudness peak):")
+    parts.append("Reply with ONLY the JSON array.\n\nTRANSCRIPT ([time] text; " + MARKS_LEGEND + "):")
     parts.append("\n".join(format_line(ln, hours) for ln in lines))
     return "\n\n".join(parts)
 
@@ -457,9 +645,9 @@ def call_llm(prompt: str, cfg: dict, provider: str) -> str:
 
 
 def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
-             caller=None) -> list[dict]:
+             caller=None, signals: dict | None = None) -> list[dict]:
     """caller(prompt) -> str can be injected for testing."""
-    lines = transcript_lines(transcript, loud)
+    lines = transcript_lines(transcript, loud, signals=signals)
     hours = (lines[-1]["end"] if lines else 0) >= 3600
     # Keep each request well under typical context limits (~45k chars of transcript).
     chunks, cur, size = [], [], 0
@@ -492,15 +680,16 @@ def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
     return found
 
 
-def pick_moments(transcript: dict, loud: dict, cfg: dict, n: int, mode: str) -> list[dict]:
+def pick_moments(transcript: dict, loud: dict, cfg: dict, n: int, mode: str,
+                 signals: dict | None = None) -> list[dict]:
     mode = (mode or "heuristic").lower()
     if mode == "heuristic":
-        return heuristic_pick(transcript, loud, cfg, n)
+        return heuristic_pick(transcript, loud, cfg, n, signals)
     try:
-        return llm_pick(transcript, loud, cfg, n, mode)
+        return llm_pick(transcript, loud, cfg, n, mode, signals=signals)
     except ValueError as e:
         log(f"AI selection failed ({e}); using the no-AI heuristic instead.")
-        return heuristic_pick(transcript, loud, cfg, n)
+        return heuristic_pick(transcript, loud, cfg, n, signals)
 
 
 def load_moments(path: Path) -> list[dict]:
