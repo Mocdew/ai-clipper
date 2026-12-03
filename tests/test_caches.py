@@ -67,7 +67,7 @@ class TranscriptCacheTest(unittest.TestCase):
 
 class RenderFingerprintTest(unittest.TestCase):
     META = {"video": "/v/source.mp4", "width": 1920, "height": 1080}
-    MOMENT = {"start": 10.0, "end": 40.0}
+    MOMENT = [(10.0, 40.0)]
     CFG = {"reframe": "face", "split": {"facecam_box": [0.7, 0, 0.3, 0.3]}, "face": {"sample_every": 0.5},
            "video": {"fps": 30, "crf": 20}}
 
@@ -80,7 +80,8 @@ class RenderFingerprintTest(unittest.TestCase):
     def test_changes_with_settings(self):
         base = self.fp()
         self.assertNotEqual(base, self.fp(cfg={**self.CFG, "reframe": "blur"}))
-        self.assertNotEqual(base, self.fp(moment={"start": 10.0, "end": 41.0}))
+        self.assertNotEqual(base, self.fp(moment=[(10.0, 41.0)]))
+        self.assertNotEqual(base, self.fp(moment=[(10.0, 20.0), (20.5, 40.0)]))
         self.assertNotEqual(base, self.fp(zoom=1.03))
         self.assertNotEqual(base, self.fp(ass="other captions"))
         self.assertNotEqual(base, self.fp(ass=None))

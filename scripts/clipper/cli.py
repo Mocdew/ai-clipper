@@ -240,7 +240,8 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     write_json(f / "moments_final.json", clean)
     if getattr(a, "dry_run", False):
         for m in clean:
-            print(f"{fmt_time(m['start'])}-{fmt_time(m['end'])} ({m['duration']:.0f}s) {m['score']} {m['title']}")
+            when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (m.get("segments") or [[m["start"], m["end"]]]))
+            print(f"{when} ({m['duration']:.0f}s) {m['score']} {m['title']}")
         return {"clips": clean}
     if getattr(a, "force", False):
         for old in (f / "clips").glob("*.mp4"):
@@ -256,8 +257,9 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     data = write_outputs(f, meta, rendered, cfg, warns)
     print(f"\nDONE: {len(rendered)} clips in {f / 'clips'}")
     for i, c in enumerate(rendered, 1):
-        print(f"  {i:02d}. [{c['score']}] {c['title']}  ({fmt_time(c['start'])}-{fmt_time(c['end'])}, "
-              f"{c['duration']:.0f}s, {c['reframe']}) - {c['reason']}")
+        when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
+        tight = f", tightened -{c['tightened_seconds']:.1f}s" if c.get("tightened_seconds", 0) >= 0.05 else ""
+        print(f"  {i:02d}. [{c['score']}] {c['title']}  ({when}, {c['duration']:.0f}s{tight}, {c['reframe']}) - {c['reason']}")
     print(f"Review: {f / 'review.html'}")
     print(f"Queue:  {f / 'post_queue.csv'}")
     return data

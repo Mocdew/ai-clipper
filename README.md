@@ -152,6 +152,27 @@ More extras Claude understands: `blur` (full frame over a blurred background),
 `fast` (smaller Whisper model), `at least 30 seconds`, a local file path instead of a URL,
 or a `.txt` file with one link per line to clip several videos in one go.
 
+### Tighter clips and joined moments
+
+Clipsmith cuts filler words ("um", "uh", and "you know" / "I mean" between pauses) and
+shortens pauses longer than 0.45 s inside every clip, and the captions follow the cuts.
+`review.html` shows how much each clip was tightened. To turn it off or change the word list,
+add a `tighten:` section to `clipper.yaml` (see `config.default.yaml`):
+
+```yaml
+tighten:
+  enabled: false
+```
+
+When the setup and the payoff of a moment are far apart, Claude can join up to 3 parts of
+the video into one clip (for example a question at 12:40 and its answer at 14:05). It only
+does this when the joined clip still makes sense on its own. In `moments.json` such a clip
+has a `segments` list:
+
+```json
+{"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
+```
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:

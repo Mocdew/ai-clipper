@@ -367,6 +367,68 @@ def main() -> int:
     p = run(["bench", "--cases", str(cases), "--work", str(bwork), "--ai", "file"], base, expect_ok=False)
     check(p.returncode != 0 and "--moments-dir" in p.stderr, "--ai file without --moments-dir -> friendly error")
 
+    print("\n[15] tighter clips (filler + pause cuts) and multi-segment clips")
+    import re as _re
+    from clipper.render import snap_keeps
+    from clipper.tighten import kept_seconds, plan_keeps
+    tr = fake_transcript()
+    n_um = 0
+    for seg in tr["segments"]:
+        if 100 <= seg["start"] < 124 and len(seg["words"]) > 3:
+            seg["words"][1]["word"] = "um"   # a filler Whisper gave as its own word
+            n_um += 1
+    (folder / "transcript.json").write_text(json.dumps(tr), encoding="utf-8")
+    mp3 = folder / "moments_tight.json"
+    mp3.write_text(json.dumps([
+        {"start": 100.0, "end": 125.0, "title": "Tight one", "score": 9, "captions": ["a", "b", "c"]},
+        {"start": 10.0, "end": 76.0, "segments": [[10.0, 22.0], [62.4, 76.0]], "title": "Joined parts",
+         "score": 8, "reason": "joined: setup + payoff", "captions": ["d", "e", "f"]},
+    ]), encoding="utf-8")
+    yaml_path = base / "clipper.yaml"
+    yaml_before = yaml_path.read_text(encoding="utf-8") if yaml_path.exists() else ""
+    yaml_path.write_text(yaml_before + "tighten:\n  enabled: false\n", encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "blur", "--force", "--campaign", "acme"], base)
+    loose = {c["title"]: c for c in json.loads((folder / "clips.json").read_text())["clips"]}
+    loose_dur = {t: float(probe(folder / c["file"])["format"]["duration"]) for t, c in loose.items()}
+    yaml_path.write_text(yaml_before, encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "blur", "--campaign", "acme"], base)
+    check("2 parts joined" in p.stdout and "tightened -" in p.stdout, "render log mentions joined parts + tightening")
+    tight = {c["title"]: c for c in check_outputs(folder, 2, "tighten")}
+    t1, j = tight.get("Tight one"), tight.get("Joined parts")
+    check(bool(t1) and bool(j), "both tightened and joined clips rendered")
+    if t1 and j:
+        words2 = [w for s_ in tr["segments"] for w in s_["words"]]
+        cfg_plain = {"tighten": {}}
+        for c in (t1, j):
+            info = probe(folder / c["file"])
+            got = float(info["format"]["duration"])
+            want = kept_seconds([k for g in plan_keeps(words2, c, cfg_plain) for k in snap_keeps(g, 30)])
+            check(abs(got - want) <= 0.15, f"{c['title']}: duration {got:.2f}s matches the plan {want:.2f}s (±0.15)")
+            check(abs(got - c["duration"]) <= 0.15, f"{c['title']}: clips.json duration {c['duration']}s matches the file")
+            sd = {s_["codec_type"]: float(s_.get("duration") or got) for s_ in info["streams"]}
+            check(abs(sd.get("video", 0) - sd.get("audio", 0)) <= 0.1,
+                  f"{c['title']}: audio and video lengths match ({sd.get('video')} / {sd.get('audio')})")
+        saved = loose_dur["Tight one"] - float(probe(folder / t1["file"])["format"]["duration"])
+        check(n_um >= 5 and saved > 1.0, f"{n_um} 'um's + pauses cut {saved:.2f}s from the tight clip")
+        check(abs(saved - t1["tightened_seconds"]) <= 0.2,
+              f"tightened_seconds ({t1['tightened_seconds']}) matches the real saving ({saved:.2f}s)")
+        check(len(j.get("segments") or []) == 2, f"joined clip keeps 2 segments ({j.get('segments')})")
+        span_sum = sum(b - a for a, b in j["segments"])
+        check(abs(loose_dur["Joined parts"] - span_sum) <= 0.15,
+              f"untightened joined clip = sum of its parts ({loose_dur['Joined parts']:.2f}s vs {span_sum:.2f}s)")
+        ass = (folder / "work" / (Path(t1["file"]).stem + ".ass")).read_text(encoding="utf-8")
+        check(not _re.search(r"\bUM\b", ass), "cut filler words are gone from the captions")
+        # Caption sync: the first caption after a cut starts where the remapped word starts.
+        from clipper.tighten import remap_words
+        keeps = [k for g in plan_keeps(words2, t1, cfg_plain) for k in snap_keeps(g, 30)]
+        rw = remap_words(words2, keeps)
+        lines = _re.findall(r"Dialogue: 0,(\d+):(\d+):(\d+\.\d+),", ass)
+        starts = [int(h) * 3600 + int(m_) * 60 + float(s_) for h, m_, s_ in lines]
+        late = [w for w in rw if w["start"] > 5][:3]
+        check(all(any(abs(st - w["start"]) <= 0.06 for st in starts) for w in late),
+              "caption events line up with the remapped word times")
+        frame(folder / j["file"], 2.0, shots / "joined.png")
+
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     for f in failures:

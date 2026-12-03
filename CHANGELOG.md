@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
+  between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
+  same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to
+  the new timeline. New `tighten:` settings; `clips.json`, `review.html` and the render
+  summary show the seconds saved.
+- Multi-segment clips: a moment can join up to 3 parts of the video with
+  `"segments": [[start, end], ...]`. Each part is snapped to sentence boundaries, parts that
+  touch are merged, and the total is kept within min/max. Overlap checks use the parts.
+  The skill and the LLM prompt explain when to join parts.
 - Signal map: `prepare` now writes `signals.json` with per-second speech rate, pitch
   (z-score and range), energy, laughter / applause / cheering / music from a small local
   audio model (CED-tiny ONNX, 7 MB, downloaded once with a checksum, falls back to the

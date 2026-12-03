@@ -125,6 +125,23 @@ captions:
   karaoke: true
 
 # ---------------------------------------------------------------------
+# Tighter clips (filler words and long pauses)
+# ---------------------------------------------------------------------
+# Cuts "um", "uh" and long pauses inside each clip so it plays faster.
+# Multi-word fillers ("you know", "I mean") are only cut when there is a
+# pause or comma on both sides, so "you know what happened" stays.
+# Captions follow the cuts automatically.
+tighten:
+  enabled: true
+  filler_words: [um, uh, erm, uhm, umm, you know, I mean, sort of, kind of]
+  # Pauses longer than this (seconds) are shortened to it.
+  max_pause: 0.45
+  # Never leave a piece of video shorter than this (seconds) between two cuts.
+  min_keep: 0.25
+  # Don't cut anything in the first N seconds (0 = the hook may be tightened too).
+  protect_first_seconds: 0
+
+# ---------------------------------------------------------------------
 # Anti-spam variation
 # ---------------------------------------------------------------------
 # Platforms flag accounts that post identical-looking templates. When on,
