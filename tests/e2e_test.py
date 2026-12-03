@@ -44,7 +44,9 @@ def check(cond: bool, msg: str) -> None:
 
 def run(args: list[str], cwd: Path, expect_ok: bool = True, env=None) -> subprocess.CompletedProcess:
     print("  $ clipper_cli.py " + " ".join(args), flush=True)
-    p = subprocess.run([PY, str(CLI)] + args, cwd=str(cwd), capture_output=True, text=True, env=env)
+    # The CLI prints UTF-8 (emoji marks); decode it as such, not with the Windows code page.
+    p = subprocess.run([PY, str(CLI)] + args, cwd=str(cwd), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env)
     if expect_ok and p.returncode != 0:
         print(p.stdout[-2000:])
         print(p.stderr[-2000:])
