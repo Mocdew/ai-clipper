@@ -44,6 +44,15 @@ max_seconds: 60
 # Highest video quality to download (1080 is plenty for 9:16 clips).
 max_height: 1080
 
+# How links are downloaded (local files are always used as they are):
+#   auto     - videos over 20 minutes download only the audio first; after the clips are
+#              picked, render downloads just the parts of the video they use (a few minutes
+#              instead of hours). Shorter videos download in full.
+#   sections - always audio first, then only the needed parts.
+#   full     - always download the whole video up front (the old behaviour).
+# If a site can't download parts, the full video is downloaded once instead.
+download: auto
+
 # ---------------------------------------------------------------------
 # Speech-to-text (Whisper, runs on your computer)
 # ---------------------------------------------------------------------

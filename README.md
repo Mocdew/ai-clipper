@@ -213,6 +213,18 @@ once into the data folder and checked against a fixed checksum; if it can't be u
 read from the transcript as before. Turn signals on or off one by one under `signals:` in
 `clipper.yaml`.
 
+## Audio-first downloads
+
+For links to videos over 20 minutes, `prepare` downloads only the audio, so transcribing can
+start after a few megabytes instead of the whole video. Once the clips are picked, `render`
+downloads just the parts of the video they use (each clip plus 2 s either side, nearby parts
+merged) into `sections/` in the clip folder, and logs the saving, e.g. "Downloaded 6 min of
+video instead of 2 h 14 min". `frame` downloads a few seconds around the time you ask for.
+Scene cuts in the signal map are skipped for these folders (they need the pictures). If a
+site can't download parts, the full video is downloaded once instead. Set `download: full`
+in `clipper.yaml` for the old behaviour, or `download: sections` to use it for every link.
+Rendering then needs the internet connection too.
+
 ## Weak or older computers (lite mode)
 
 Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
@@ -235,7 +247,8 @@ setting in `clipper.yaml` (for example `max_height: 1080`) overrides the lite va
 ## Speed tips
 
 - **Long VODs:** use a time range (`only 1:00:00 to 2:30:00`): only that part is
-  downloaded and transcribed.
+  downloaded and transcribed. Links over 20 minutes download only the audio first, and render
+  fetches just the video parts the clips use (see audio-first downloads above).
 - **Smaller model:** say `fast` (uses Whisper `base`). `small` is the default; `medium`
   is more accurate but ~3x slower.
 - **NVIDIA GPU:** detected automatically, often 5-10x faster transcription.
@@ -324,6 +337,7 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
+python3 tests/test_sections.py     # audio-first download unit tests (ranges, mapping; fake yt-dlp)
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

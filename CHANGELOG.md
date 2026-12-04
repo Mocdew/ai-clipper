@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Audio-first downloads: for links over 20 minutes, `prepare` downloads only the audio
+  (`meta.json` has `"video": null`, `"video_mode": "deferred"`). `render` then downloads just
+  the parts the clips use (each part ±2 s, close parts merged) into `sections/`, cached by
+  link + range + `max_height`, maps clip times onto those files (checked against the audio, so
+  an early keyframe cut can't shift captions), and logs the saving. `frame` downloads a few
+  seconds; scene cuts are skipped until the video exists. Falls back to one full download if a
+  site can't download parts. New setting `download: auto|full|sections`.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

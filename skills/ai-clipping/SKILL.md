@@ -86,6 +86,12 @@ explaining each step in plain language, then come back here.
 Every stage is cached, so re-running prepare on the same source skips finished work.
 Add `--force` only to redo everything.
 
+For links to videos over 20 minutes, prepare downloads **only the audio** (the log says
+so); render later downloads just the video parts the clips use and logs the saving. So
+render (and `frame`) need the internet connection too, and the first render takes a bit
+longer while those parts download. If the user says their connection is slow or will go
+away, suggest `download: full` in `./clipper.yaml` before preparing.
+
 ## Step 2: you pick the moments
 
 1. `CLI transcript "<folder>" --rules [--campaign ..]` prints a header (duration, chunk

@@ -440,6 +440,7 @@ def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: 
     loud_id = hashlib.sha1(json.dumps([(loud or {}).get("offset"), (loud or {}).get("db")]).encode()).hexdigest()
     video = meta.get("video")
     from .perf import whisper_threads
+    from .sections import needs_video_note
     threads = min(4, whisper_threads(cfg))
     thr_ev = float(scfg.get("event_threshold", 0.4))
     thr_cut = float(scfg.get("scene_threshold", 10))
@@ -451,7 +452,8 @@ def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: 
         ("pitch", scfg.get("pitch", True), None if wav else "no audio file", _key("pitch", a, n, wav_id)),
         ("audio_events", scfg.get("audio_events", True), None if wav else "no audio file",
          _key("audio_events", a, n, wav_id, AUDIO_MODEL["sha256"], thr_ev, EVENT_WINDOW_S)),
-        ("scene_cuts", scfg.get("scene_cuts", True), None if (video and Path(str(video)).exists()) else "no video file",
+        ("scene_cuts", scfg.get("scene_cuts", True),
+         None if (video and Path(str(video)).exists()) else (needs_video_note(meta) or "no video file"),
          _key("scene_cuts", a, n, video, *_file_id(video), thr_cut, want_motion)),
     ]
     todo = [g for g in groups if g[1] and not g[2] and data["keys"].get(g[0]) != g[3]]
@@ -468,6 +470,8 @@ def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: 
         if not enabled or missing:
             drop(name)
             why = missing or ("off in lite mode" if lite else f"signals.{name} is false")
+            if enabled and missing and name == "scene_cuts" and meta.get("video_mode") == "deferred":
+                log(f"Signals: skipped scene cuts and motion ({missing}).")
             data["skipped"][name] = why + ("; laughter comes from the transcript text" if name == "audio_events" else "")
             continue
         if data["keys"].get(name) == key:
