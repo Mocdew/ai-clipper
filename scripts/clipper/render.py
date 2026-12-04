@@ -9,6 +9,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
+from .accounts import account_dir, account_moment
 from .captions import write_ass
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
 from .util import ClipperError, _bin, log, need_ffmpeg, run_ffmpeg, slugify
@@ -214,7 +215,7 @@ def join_filter(groups: list[list[tuple[float, float]]], fps: int) -> str:
 
 
 def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop_x_expr: str | None,
-                 ass_name: str | None, fps: int, src: str = "0:v") -> str:
+                 ass_name: str | None, fps: int, src: str = "0:v", look: str | None = None) -> str:
     chains = []
     if mode == "face":
         crop_h = src_h
@@ -255,7 +256,7 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
         zw, zh = _even(OUT_W * zoom), _even(OUT_H * zoom)
         chains.append(f"[{last}]scale={zw}:{zh},crop={OUT_W}:{OUT_H}[zoomed]")
         last = "zoomed"
-    tail = f"[{last}]fps={fps},format=yuv420p"
+    tail = f"[{last}]fps={fps}" + (f",{look}" if look else "") + ",format=yuv420p"
     if ass_name:
         tail += f",subtitles={ass_name}"
     chains.append(tail + "[v]")
@@ -267,10 +268,13 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
 RENDER_VERSION = 2
 
 
-def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None) -> str:
+def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
+                       extra: dict | None = None) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
     Captions (words, style, size, position) are covered by the .ass text itself.
+    `extra` adds per-account inputs (account name, colour filter); left out when empty so
+    clips rendered without accounts keep their old fingerprints.
     """
     mode = cfg.get("reframe", "face")
     vcfg = cfg.get("video") or {}
@@ -287,6 +291,8 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
+    if extra:
+        key.update(extra)
     blob = json.dumps(key, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -304,11 +310,14 @@ def _cached_render(out: Path, sidecar: Path, fp: str) -> dict | None:
 
 # ----------------------------------------------------------------------- main
 def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Path, cfg: dict,
-                 force: bool = False) -> list[dict]:
+                 force: bool = False, account: str | None = None) -> list[dict]:
+    """Render every moment. With `account`, into clips/<account>/ as that account's
+    version (own variation seed, nudged ends and colour; see accounts.py)."""
     video = meta["video"]
     src_w, src_h = int(meta.get("width") or 1920), int(meta.get("height") or 1080)
-    clips_dir = folder / "clips"
-    work = folder / "work"
+    sub = account_dir(account) if account else ""
+    clips_dir = folder / "clips" / sub if sub else folder / "clips"
+    work = folder / "work" / sub if sub else folder / "work"
     clips_dir.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     vcfg = cfg.get("video") or {}
@@ -321,9 +330,13 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
     encoder = None  # picked on the first clip that needs rendering
     results = []
     for i, m in enumerate(moments, 1):
-        rng = random.Random(f"{slugify(meta.get('title', ''))}-{i}-{m['start']}")
+        seed = f"{slugify(meta.get('title', ''))}-{i}-{m['start']}"
+        rng = random.Random(seed + (f"-{account}" if account else ""))
         name = f"{i:02d}_{slugify(m['title'], 40)}"
         out = clips_dir / f"{name}.mp4"
+        look = None
+        if account:
+            m, look = account_moment(m, words, cfg, seed, account, meta.get("window"))
         groups = [snap_keeps(g, fps) for g in plan_keeps(words, m, cfg)]
         keeps = [k for g in groups for k in g]
         dur = kept_seconds(keeps)
@@ -340,7 +353,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             ass_name = f"{name}.ass"
             ass_text = write_ass(work / ass_name, remap_words(words, keeps), 0.0, dur, cap_cfg,
                                  font_size=size, position_y=pos_y).read_text(encoding="utf-8")
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text,
+                                {"account": account, "look": look} if account else None)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
         if cached:
@@ -373,7 +387,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                     log(f"Encoding with the hardware encoder {encoder}")
             if len(keeps) == 1:
                 inputs = ["-ss", f"{keeps[0][0]:.3f}", "-i", video, "-t", f"{dur:.3f}"]
-                fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps)
+                fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps, look=look)
                 amap = "0:a:0?"
             else:
                 # One input per segment (fast seek), then trim + join the kept pieces.
@@ -381,7 +395,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 for g in groups:
                     inputs += ["-ss", f"{g[0][0]:.3f}", "-t", f"{g[-1][1] - g[0][0] + 0.1:.3f}", "-i", video]
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
-                                                                   ass_name, fps, src="cv")
+                                                                   ass_name, fps, src="cv", look=look)
                 amap = "[ca]"
 
             def encode(enc: str) -> None:
@@ -405,7 +419,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             sidecar.write_text(json.dumps({"fingerprint": fp, "reframe": mode, "reframe_note": note}),
                                encoding="utf-8")
             log.progress("render", 100.0 * i / len(moments), out.name)
-        results.append({**m, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
+        results.append({**m, "file": f"clips/{sub}/{out.name}" if sub else f"clips/{out.name}",
+                        **({"account": account} if account else {}), "reframe": mode, "reframe_note": note,
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
                         "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})

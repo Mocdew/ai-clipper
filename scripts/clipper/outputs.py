@@ -53,37 +53,44 @@ def schedule_times(n: int, cfg: dict) -> list[str]:
 
 def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnings: list[str]) -> dict:
     platforms = (cfg.get("schedule") or {}).get("platforms") or ["tiktok", "instagram", "youtube"]
-    times = schedule_times(len(clips), cfg)
+    # Per-account versions (accounts.py): each account has its own schedule, and its
+    # caption variants start one further along, so the same clip reads differently.
+    accounts = list(dict.fromkeys(c["account"] for c in clips if c.get("account")))
     rows = []
-    for i, c in enumerate(clips):
-        rng = random.Random(f"{c['file']}-tags")
-        c["posts"] = []
-        for p_i, platform in enumerate(platforms):
-            cap = c["captions"][(i + p_i) % len(c["captions"])]
-            tag_text, required = tags_for(i, platform, cfg, rng)
-            post = {"platform": platform, "caption": cap, "tags": tag_text}
-            c["posts"].append(post)
-            rows.append({"file": c["file"], "title": c["title"], "caption": cap,
-                         "mentions_hashtags": tag_text, "platform": platform,
-                         "suggested_post_time": times[i]})
-        c["required_tags"] = required if platforms else []
+    for a_i, acct in enumerate(accounts or [None]):
+        group = [c for c in clips if c.get("account") == acct]
+        times = schedule_times(len(group), cfg)
+        for i, c in enumerate(group):
+            rng = random.Random(f"{c['file']}-tags")
+            c["posts"] = []
+            for p_i, platform in enumerate(platforms):
+                cap = c["captions"][(i + p_i + a_i) % len(c["captions"])]
+                tag_text, required = tags_for(i, platform, cfg, rng)
+                post = {"platform": platform, "caption": cap, "tags": tag_text}
+                c["posts"].append(post)
+                rows.append({"file": c["file"], "title": c["title"], "caption": cap,
+                             "mentions_hashtags": tag_text, "platform": platform,
+                             "suggested_post_time": times[i], "account": acct or ""})
+            c["required_tags"] = required if platforms else []
     with open(folder / "post_queue.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=["file", "title", "caption", "mentions_hashtags", "platform",
-                                          "suggested_post_time"])
+                                          "suggested_post_time", "account"])
         w.writeheader()
         w.writerows(rows)
 
     lines = [f"Clipsmith captions - {meta.get('title', '')}", "=" * 60, ""]
     for c in clips:
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
-        lines += [f"{c['file']}  |  {c['title']}  |  score {c['score']}  |  {when}", ""]
+        acct = f"[{c['account']}]  " if c.get("account") else ""
+        lines += [f"{acct}{c['file']}  |  {c['title']}  |  score {c['score']}  |  {when}", ""]
         for p in c["posts"]:
             lines += [f"[{p['platform']}]", f"{p['caption']}", f"{p['tags']}".strip(), ""]
         lines += ["-" * 60, ""]
     (folder / "captions.txt").write_text("\n".join(lines), encoding="utf-8")
 
     data = {"title": meta.get("title"), "source": meta.get("source"), "campaign": (cfg.get("campaign") or {}).get("name"),
-            "brief": (cfg.get("campaign") or {}).get("brief"), "clips": clips, "warnings": warnings}
+            "brief": (cfg.get("campaign") or {}).get("brief"), "accounts": accounts, "clips": clips,
+            "warnings": warnings}
     (folder / "clips.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "review.html").write_text(review_html(data), encoding="utf-8")
     return data
@@ -118,6 +125,7 @@ button{font:inherit;border:1px solid var(--line);background:transparent;color:va
 button:hover{border-color:var(--accent)}.done{color:var(--ok);border-color:var(--ok)}
 .check{margin-top:10px;display:grid;gap:4px}.check label{display:flex;gap:8px;align-items:center}
 .auto{font-size:12px;color:var(--ok)}.bad{color:var(--warn)}
+.acct{font-size:20px;margin:12px 0 0;padding-bottom:4px;border-bottom:1px solid var(--line)}
 </style></head><body>
 <header><h1>Review: __TITLE__</h1><div class="sub" id="sub"></div></header>
 <div class="brief" id="brief"></div>
@@ -137,11 +145,19 @@ function copy(text, btn){
   if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(ok, ()=>fallback()) } else fallback();
   function fallback(){ const t=document.createElement('textarea'); t.value=text; t.style.position='fixed'; t.style.opacity='0'; document.body.appendChild(t); t.select(); try{document.execCommand('copy'); ok()}catch(e){alert(text)} t.remove() }
 }
-document.getElementById('sub').textContent = `${D.clips.length} clips` + (D.campaign? ` · campaign: ${D.campaign}`:'') + ' · check every clip before posting';
+const accts = D.accounts || [];
+document.getElementById('sub').textContent = (accts.length ? `${D.clips.length / accts.length} clips × ${accts.length} accounts` : `${D.clips.length} clips`) + (D.campaign? ` · campaign: ${D.campaign}`:'') + ' · check every clip before posting';
 if (D.brief) document.getElementById('brief').textContent = 'Brief: ' + D.brief;
 document.getElementById('warns').innerHTML = (D.warnings||[]).map(w=>`<div class="warn">⚠ ${esc(w)}</div>`).join('');
 const list = document.getElementById('list');
+let lastAcct = null, n = 0;
 D.clips.forEach((c, i) => {
+  if (accts.length && c.account !== lastAcct) {
+    lastAcct = c.account; n = 0;
+    const h = document.createElement('h2'); h.className = 'acct';
+    h.textContent = `Account: ${c.account} — post only these files there`; list.appendChild(h);
+  }
+  n++;
   const el = document.createElement('section'); el.className='card';
   const req = c.required_tags || [];
   const allTags = (c.posts||[]).map(p=>p.tags).join(' ').toLowerCase();
@@ -156,7 +172,7 @@ D.clips.forEach((c, i) => {
   el.innerHTML = `
    <div><video controls preload="metadata" src="${esc(c.file)}"></video></div>
    <div>
-     <h2>${i+1}. ${esc(c.title)}</h2>
+     <h2>${n}. ${esc(c.title)}</h2>
      <div class="meta"><span class="score">${esc(c.score)}/10</span>${fmt(c.start)}–${fmt(c.end)} · ${Math.round(c.duration)}s${c.segments? ' · '+c.segments.length+' parts joined ('+c.segments.map(p=>fmt(p[0])+'–'+fmt(p[1])).join(', ')+')':''}${c.tightened_seconds>=0.05? ' · tightened −'+Number(c.tightened_seconds).toFixed(1)+' s':''} · ${esc(c.reframe)}${c.reframe_note? ' ('+esc(c.reframe_note)+')':''} · <code>${esc(c.file)}</code></div>
      <div class="reason">${esc(c.reason)}</div>
      ${(c.posts||[]).map((p,j)=>`<div class="cap"><div class="t"><div class="p">${esc(p.platform)}</div>${esc(p.caption)}\n${esc(p.tags)}</div><button data-c="${i}" data-p="${j}">Copy</button></div>`).join('')}

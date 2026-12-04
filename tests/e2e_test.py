@@ -5,8 +5,8 @@
 
 Creates a 3-minute synthetic video (test pattern + tone with a loud section), a fake
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
-three reframe modes, heuristic mode, batch mode, the LLM JSON parser and the
-selection benchmark on its synthetic cases.
+three reframe modes, heuristic mode, batch mode, the LLM JSON parser, the
+selection benchmark on its synthetic cases, tightening/joined clips and per-account versions.
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
@@ -430,6 +430,45 @@ def main() -> int:
         check(all(any(abs(st - w["start"]) <= 0.06 for st in starts) for w in late),
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
+
+    print("\n[16] per-account versions (two accounts -> different, valid files)")
+    import hashlib
+    mp4 = folder / "moments_accounts.json"
+    mp4.write_text(json.dumps([moments[0], moments[1]]), encoding="utf-8")
+    acct_args = ["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme",
+                 "--account", "Main Page", "--account", "@alt.clips"]
+    p = run(acct_args, base)
+    dirs = {"Main Page": folder / "clips" / "main-page", "@alt.clips": folder / "clips" / "alt-clips"}
+    files = {acct: sorted(d.glob("*.mp4")) for acct, d in dirs.items()}
+    check(all(len(fs) == 2 for fs in files.values()), f"2 clips per account folder ({ {k: len(v) for k, v in files.items()} })")
+    check(not list((folder / "clips").glob("*.mp4")), "no stale clips left directly in clips/")
+    for acct, fs in files.items():
+        for fpath in fs:
+            check_clip(fpath, f"account {acct}")
+            dec = subprocess.run([FF, "-hide_banner", "-v", "error", "-i", str(fpath), "-f", "null", "-"],
+                                 capture_output=True, text=True)
+            check(dec.returncode == 0 and not dec.stderr.strip(), f"account {acct}: {fpath.name} decodes cleanly")
+    sha = lambda pth: hashlib.sha256(pth.read_bytes()).hexdigest()  # noqa: E731
+    for fa, fb in zip(*files.values()):
+        check(fa.name == fb.name and sha(fa) != sha(fb), f"{fa.name}: the two accounts' files differ (sha256)")
+    rows = list(csv.DictReader(open(folder / "post_queue.csv", encoding="utf-8-sig")))
+    check(len(rows) == 12 and {r["account"] for r in rows} == set(dirs), "post_queue.csv: 2 clips x 3 platforms per account")
+    check(all(r["account"] in dirs and (folder / r["file"]).exists()
+              and r["file"].startswith(f"clips/{dirs[r['account']].name}/") for r in rows),
+          "post_queue.csv: every row points at its own account's file")
+    caps = [r["caption"] + r["mentions_hashtags"] for r in rows]
+    check(len(set(caps)) == len(caps), "accounts: no two posts read the same")
+    hp = _HTMLCheck()
+    hp.feed((folder / "review.html").read_text(encoding="utf-8"))
+    cj = json.loads((folder / "clips.json").read_text(encoding="utf-8"))
+    check(hp.json_ok and hp.videos == 4 and cj.get("accounts") == list(dirs), "review.html/clips.json list 4 clips by account")
+    fps_ = [c.get("account") for c in cj["clips"]]
+    check(fps_ == ["Main Page", "Main Page", "@alt.clips", "@alt.clips"], f"clips grouped by account ({fps_})")
+    p = run(acct_args, base)
+    check(p.stdout.count("same settings (cached)") == 4 and "Rendering " not in p.stdout,
+          "same accounts again -> all 4 clips cached")
+    frame(files["Main Page"][0], t_word, shots / "account_main.png")
+    frame(files["@alt.clips"][0], t_word, shots / "account_alt.png")
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

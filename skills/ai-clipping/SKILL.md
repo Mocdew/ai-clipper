@@ -52,6 +52,7 @@ From the user's request (or `$ARGUMENTS` when invoked as a command) work out:
 | whisper model | `small` (`base` in lite mode) | "fast", "quick" -> `--model base`; "most accurate" -> `--model medium` |
 | performance | `auto` (lite on weak computers) | "my PC is slow", "old laptop", "lite mode", "it froze last time" -> `--performance lite`; "full quality" -> `--performance normal` |
 | facecam box | config | "facecam is top right" -> see Split mode below |
+| accounts | config `accounts` (none) | "for my 3 accounts main, alt, clips2", "versions for each account" -> `--account main --account alt --account clips2` |
 
 If no source was given, ask for it. Otherwise don't ask questions: choose sensible
 defaults and say what you chose.
@@ -155,6 +156,12 @@ banned word). If a moment was dropped and the user wanted N clips, pick a replac
 update moments.json and render again (finished clips are cached).
 
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
+
+**Several accounts:** if the user posts to more than one account, pass `--account <name>`
+once per account. Every clip is rendered once per account into `clips/<account>/`, each a
+slightly different file (zoom, captions, colour, start/end); rendering takes that many times
+longer. `post_queue.csv` has an `account` column and `review.html` groups by account. Never
+suggest posting one file to several accounts.
 The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
 
 ### Split mode (gaming / streams with a facecam)
@@ -173,7 +180,7 @@ Keep it short:
 - "Open `review.html` (double-click it) to watch every clip and copy the captions before
   posting. `post_queue.csv` has a suggested schedule for a scheduler like Postiz or Buffer."
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
-  to several accounts.
+  to several accounts (with `--account`, post each account's folder only to that account).
 
 ## Campaigns
 If the user wants to save a campaign brief (required mentions, hashtags, banned words),

@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Per-account versions: `render --account <name>` (repeatable) or `accounts: [a, b]` in
+  `clipper.yaml` / a campaign renders every clip once per account into `clips/<account>/`.
+  The variation seed includes the account, so zoom, caption size/position, caption variant
+  and hashtag order differ, plus a ±2% colour/brightness shift (`variation.color_jitter`)
+  and start/end moved by up to ±0.2 s without cutting a word (`variation.trim_jitter`).
+  The account is part of the render fingerprint. `post_queue.csv` has a new `account`
+  column and `review.html` groups clips by account.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

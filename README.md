@@ -173,6 +173,26 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Posting to several accounts
+
+Never upload the same file to two accounts. Tell Claude *"make versions for my accounts
+main and alt"*, or run render with `--account` once per account:
+
+```
+python3 "<plugin>/scripts/clipper_cli.py" render "clips-output/<name>" --account main --account alt
+```
+
+Every clip is rendered once per account into `clips/<account>/`. Each version has its own
+zoom, caption size and position, caption wording and hashtag order, plus a tiny colour shift
+(±2%) and a start/end moved by up to 0.2 s (never into a word). Nothing is mirrored, because
+that would flip on-screen text. `post_queue.csv` gets an `account` column and `review.html`
+groups the clips by account. To always do this, put the list in `clipper.yaml` (or in a
+campaign file):
+
+```yaml
+accounts: [main, alt, "@best.moments"]
+```
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -283,7 +303,8 @@ integrations.
 2. **Only clip content you're permitted to clip.** Campaign videos or your own content.
    Unpermitted clips get copyright strikes and aren't paid.
 3. **Don't post the same file to multiple accounts.** Duplicate uploads get flagged as spam
-   and often disqualified. Render separate versions if a campaign allows several accounts.
+   and often disqualified. If a campaign allows several accounts, render one version per
+   account with `--account` (see [Posting to several accounts](#posting-to-several-accounts)).
 4. **Vary your captions.** Every clip gets 3 caption variants, slightly different caption
    size/position and a tiny zoom, and hashtags in a different order on each post. Keep it
    that way (`variation.enabled: true`).
@@ -324,6 +345,7 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
+python3 tests/test_accounts.py     # per-account versions (trim, colour, post queue)
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 
