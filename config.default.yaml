@@ -125,6 +125,33 @@ captions:
   karaoke: true
 
 # ---------------------------------------------------------------------
+# Hook headline (a short title at the top for the first few seconds)
+# ---------------------------------------------------------------------
+# White text on a colored box near the top of the clip, e.g. "He quit on
+# day one". The text is the moment's "headline" (the AI writes it: a
+# curiosity hook, not a spoiler), or the clip's title when there is none.
+# Burned in with the captions, so it costs no extra rendering time.
+headline:
+  enabled: false
+  # How long it stays on screen (seconds).
+  seconds: 3.0
+  font: Arial
+  font_size: 66
+  bold: true
+  uppercase: false
+  text_color: "#FFFFFF"
+  box_color: "#E11D48"
+  # Space between the text and the edge of the box (pixels).
+  box_padding: 18
+  # Vertical position of the top of the headline, as a share of the height
+  # from the top. 0.12 = clear of the phone's status bar and app header.
+  position_y: 0.12
+  # Longer headlines wrap to a second line; anything past 2 lines is cut ("…").
+  max_chars_per_line: 22
+  # Fade-out at the end (seconds).
+  fade_out: 0.3
+
+# ---------------------------------------------------------------------
 # Tighter clips (filler words and long pauses)
 # ---------------------------------------------------------------------
 # Cuts "um", "uh" and long pauses inside each clip so it plays faster.

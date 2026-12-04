@@ -9,7 +9,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from .captions import write_ass
+from .captions import headline_ass, write_ass
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
 from .util import ClipperError, _bin, log, need_ffmpeg, run_ffmpeg, slugify
 
@@ -314,10 +314,12 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
     vcfg = cfg.get("video") or {}
     fps = int(vcfg.get("fps", 30))
     cap_cfg = cfg.get("captions") or {}
+    head_cfg = cfg.get("headline") or {}
+    show_head = bool(head_cfg.get("enabled", False))
     var = cfg.get("variation") or {}
     use_var = bool(var.get("enabled", True))
     mode_cfg = cfg.get("reframe", "face")
-    need_ffmpeg(captions=bool(cap_cfg.get("enabled", True)))
+    need_ffmpeg(captions=bool(cap_cfg.get("enabled", True)) or show_head)
     encoder = None  # picked on the first clip that needs rendering
     results = []
     for i, m in enumerate(moments, 1):
@@ -335,11 +337,24 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         if use_var:
             size *= 1 + rng.uniform(-1, 1) * float(var.get("font_size_jitter", 0.08))
             pos_y += rng.uniform(-1, 1) * float(var.get("position_jitter", 0.03))
+        head = head_text = None
+        if show_head:
+            # Headline: the moment's own, else its title. Jittered like the captions.
+            head_text = str(m.get("headline") or m["title"]).strip()
+            h_size = float(head_cfg.get("font_size", 66))
+            h_y = float(head_cfg.get("position_y", 0.12))
+            if use_var:
+                h_size *= 1 + rng.uniform(-1, 1) * float(var.get("font_size_jitter", 0.08))
+                h_y += rng.uniform(-1, 1) * float(var.get("position_jitter", 0.03))
+            head = headline_ass(head_text, float(head_cfg.get("seconds", 3.0)), dur, head_cfg,
+                                font_size=h_size, position_y=h_y)
         ass_name = ass_text = None
-        if cap_cfg.get("enabled", True):
+        if cap_cfg.get("enabled", True) or head:
+            # One .ass file for the captions and the headline: still a single ffmpeg pass.
             ass_name = f"{name}.ass"
-            ass_text = write_ass(work / ass_name, remap_words(words, keeps), 0.0, dur, cap_cfg,
-                                 font_size=size, position_y=pos_y).read_text(encoding="utf-8")
+            cap_words = remap_words(words, keeps) if cap_cfg.get("enabled", True) else []
+            ass_text = write_ass(work / ass_name, cap_words, 0.0, dur, cap_cfg,
+                                 font_size=size, position_y=pos_y, headline=head).read_text(encoding="utf-8")
         fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
@@ -405,7 +420,10 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             sidecar.write_text(json.dumps({"fingerprint": fp, "reframe": mode, "reframe_note": note}),
                                encoding="utf-8")
             log.progress("render", 100.0 * i / len(moments), out.name)
-        results.append({**m, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
+        rec = {k: v for k, v in m.items() if k != "headline"}
+        if head_text:
+            rec["headline"] = head_text
+        results.append({**rec, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
                         "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})

@@ -141,6 +141,11 @@ start and the last one's end:
    "captions": ["...", "...", "..."]}
 ```
 
+Optionally add `"headline"`: up to 6 words shown at the top of the clip for its first
+3 seconds when headlines are on (`headline.enabled: true` in clipper.yaml, or
+`--headline on`). Write a curiosity hook, not a spoiler, and no clickbait lies
+("He quit on day one", not "He got fired and sued them"). Without it the title is used.
+
 `start`/`end` are seconds in the video (convert `[1:02:03]` to 3723). `score` is 1-10.
 Titles are short (they become file names). Pick exactly N unless the video doesn't have N
 good moments; then pick fewer and say why.
@@ -154,6 +159,7 @@ too. It prints `WARNING:` lines when it had to adjust a moment (too long, overla
 banned word). If a moment was dropped and the user wanted N clips, pick a replacement,
 update moments.json and render again (finished clips are cached).
 
+Add `--headline on` when the user asks for a headline / title on the video.
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
 The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
 

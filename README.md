@@ -173,6 +173,23 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Hook headline
+
+Many shorts open with a few words at the top ("He quit on day one") to make people stay.
+Turn it on with `--headline on`, by asking Claude for a headline, or in `clipper.yaml`:
+
+```yaml
+headline:
+  enabled: true
+  seconds: 3.0          # how long it stays on screen
+  box_color: "#E11D48"  # white text on this box
+```
+
+Claude writes a short curiosity hook for each clip (the `headline` field in `moments.json`);
+without one, the clip's title is used. It is burned in with the captions (no extra render
+pass), wraps to at most 2 lines, and fades out. Font, size, colours and position are under
+`headline:` in `config.default.yaml`.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:

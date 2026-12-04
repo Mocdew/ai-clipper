@@ -40,6 +40,8 @@ def _cfg(a, folder: Path | None = None) -> dict:
         over["language"] = a.language
     if getattr(a, "no_variation", False):
         over["variation"] = {"enabled": False}
+    if getattr(a, "headline", None):
+        over["headline"] = {"enabled": a.headline == "on"}
     if getattr(a, "facecam_box", None):
         over.setdefault("split", {})["facecam_box"] = [float(x) for x in a.facecam_box.split(",")]
     if getattr(a, "gameplay_box", None):
@@ -403,6 +405,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--min-seconds", type=float)
         p.add_argument("--max-seconds", type=float)
         p.add_argument("--no-variation", action="store_true", help="turn off anti-spam variation")
+        p.add_argument("--headline", choices=["on", "off"], help="hook headline at the top for the first seconds")
         p.add_argument("--force", action="store_true", help="redo cached steps")
         if clips:
             p.add_argument("--clips", type=int, help="number of clips")

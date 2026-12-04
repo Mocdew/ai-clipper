@@ -5,6 +5,11 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Hook headline overlay: an optional headline at the top of each clip for its first seconds
+  (white text on a coloured box, at most 2 lines, fades out), from the moment's new
+  `"headline"` field or its title. Burned in from the same .ass file as the captions (no
+  extra ffmpeg pass), with the same size/position variation. New `headline:` settings (off
+  by default) and `--headline on|off`; shown in `review.html` and `clips.json`.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

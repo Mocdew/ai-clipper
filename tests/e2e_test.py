@@ -431,6 +431,34 @@ def main() -> int:
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
 
+    print("\n[16] hook headline overlay")
+    mp4 = folder / "moments_headline.json"
+    mp4.write_text(json.dumps([
+        {"start": 62.4, "end": 95.0, "title": "We made a million", "score": 9,
+         "headline": "Why nobody tells you the truth about money", "captions": ["a", "b", "c"]},
+        {"start": 10.0, "end": 41.0, "title": "Fired on day one", "score": 8, "captions": ["d", "e", "f"]},
+    ]), encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--headline", "on",
+             "--campaign", "acme"], base)
+    hc = {c["title"]: c for c in check_outputs(folder, 2, "headline")}
+    for title, want in (("We made a million", "Why nobody tells you the truth about money"),
+                        ("Fired on day one", "Fired on day one")):
+        c = hc.get(title)
+        check(bool(c) and c.get("headline") == want, f"headline in clips.json for '{title}' ({(c or {}).get('headline')})")
+        if not c:
+            continue
+        ass = (folder / "work" / (Path(c["file"]).stem + ".ass")).read_text(encoding="utf-8")
+        ev = _re.findall(r"^Dialogue: 1,0:00:00\.00,(\d+:\d+:\d+\.\d+),Headline,.*$", ass, _re.M)
+        check(len(ev) == 1 and ev[0] == "0:00:03.00", f"'{title}': one headline event ending at 3.0 s ({ev})")
+        check("Style: Headline," in ass and "Dialogue: 0," in ass, f"'{title}': headline + captions in one .ass")
+        got = float(probe(folder / c["file"])["format"]["duration"])
+        check(abs(got - c["duration"]) <= 0.15, f"'{title}': duration {got:.2f}s matches clips.json {c['duration']}s")
+    if hc.get("We made a million"):
+        frame(folder / hc["We made a million"]["file"], 1.0, shots / "headline.png")
+    check("Headline:" in (folder / "review.html").read_text(encoding="utf-8"), "review.html shows the headline")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
+    check(p.stdout.count("Rendering ") == 2, "turning the headline off re-renders (fingerprint follows the .ass)")
+
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     for f in failures:
