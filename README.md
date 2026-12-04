@@ -321,11 +321,14 @@ Where things live: outputs in `./clips-output/`; the Python environment in
 ```
 claude plugin validate .
 agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/plugin.json)
-python3 tests/test_caches.py       # fast unit tests
-python3 tests/test_bench.py        # benchmark metric unit tests
-python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
+python3 tests/run_tests.py         # every unit test file (tests/test_*.py); add --coverage
+python3 tests/test_signals.py      # or one file on its own
 python3 tests/e2e_test.py          # run with the venv python, see the file header
+ruff check scripts tests           # lint (rules in ruff.toml)
 ```
+
+Run the tests with the venv python (see [CONTRIBUTING.md](CONTRIBUTING.md)). Test tools
+(pytest, coverage, ruff) are optional and listed in `scripts/requirements-dev.txt`.
 
 ### Benchmarking moment selection
 
