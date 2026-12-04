@@ -160,6 +160,8 @@ banned word). If a moment was dropped and the user wanted N clips, pick a replac
 update moments.json and render again (finished clips are cached).
 
 Add `--headline on` when the user asks for a headline / title on the video.
+Zoom punch-ins on emphasised moments are on by default (`N punch-ins` in the log); add
+`--zoom-punch off` if the user wants no zooms.
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
 The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
 

@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Auto zoom punch-ins: a quick, smooth zoom-in (1.0 to 1.12x in 0.25 s, held, eased back)
+  on loudness / raised-voice peaks and laughter / applause / cheering from `signals.json`,
+  and on strong words, `!` and CAPS in the transcript, mapped onto the clip's timeline after
+  filler cuts and joined segments. At most one per 4 s and none in the first second. Part of
+  the same ffmpeg filtergraph (zoompan) in face, blur and split mode (split zooms only the
+  facecam). New `zoom_punch: auto|off` setting and `--zoom-punch`; off in lite mode. The
+  punch-in times are part of the render fingerprint and listed in `clips.json`.
 - Hook headline overlay: an optional headline at the top of each clip for its first seconds
   (white text on a coloured box, at most 2 lines, fades out), from the moment's new
   `"headline"` field or its title. Burned in from the same .ass file as the captions (no

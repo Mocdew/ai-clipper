@@ -459,6 +459,61 @@ def main() -> int:
     p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
     check(p.stdout.count("Rendering ") == 2, "turning the headline off re-renders (fingerprint follows the .ass)")
 
+    print("\n[17] zoom punch-ins (+ headline) in blur and split mode, on tightened and joined clips")
+    import numpy as _np
+    from clipper.config import load_config as _load_config
+    from clipper.punch import LENGTH, punches_for
+    from clipper.render import build_filter
+    sig_data = json.loads((folder / "signals.json").read_text(encoding="utf-8"))
+    cfg_auto = _load_config(base, overrides={"zoom_punch": "auto"})
+
+    def gray(video: Path, t: float) -> "_np.ndarray":
+        raw = subprocess.run([FF, "-v", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
+                              "-vf", "scale=270:480,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+        return _np.frombuffer(raw, _np.uint8).astype(float)
+
+    words3 = [w for s_ in tr["segments"] for w in s_["words"]]
+    for mode in ("blur", "split"):
+        p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, "--zoom-punch", "auto",
+                 "--headline", "on", "--campaign", "acme"], base)
+        check("punch-in" in p.stdout, f"{mode}: render log mentions punch-ins")
+        pc = {c["title"]: c for c in check_outputs(folder, 2, f"punch {mode}")}
+        for c in pc.values():
+            ps = c.get("punches") or []
+            check(len(ps) >= 1, f"{mode} '{c['title']}': has punch-ins ({ps})")
+            check(all(b - a >= 4.0 - 1e-6 for a, b in zip(ps, ps[1:])) and all(1.0 <= x <= c["duration"] - LENGTH for x in ps),
+                  f"{mode} '{c['title']}': at most one per 4 s, none in the first second, all end in the clip")
+            keeps = [k for g in plan_keeps(words3, c, cfg_auto) for k in snap_keeps(g, 30)]
+            want = punches_for(words3, sig_data, keeps, kept_seconds(keeps), cfg_auto)
+            check(ps == want, f"{mode} '{c['title']}': punch times follow the tightened/joined timeline")
+            info = probe(folder / c["file"])
+            got = float(info["format"]["duration"])
+            check(abs(got - c["duration"]) <= 0.15, f"{mode} '{c['title']}': duration {got:.2f}s matches {c['duration']}s")
+            sd = {s_["codec_type"]: float(s_.get("duration") or got) for s_ in info["streams"]}
+            check(abs(sd.get("video", 0) - sd.get("audio", 0)) <= 0.1, f"{mode} '{c['title']}': audio/video lengths match")
+        tight_c = pc.get("Tight one")
+        if tight_c and tight_c.get("punches"):
+            pk = tight_c["punches"][0] + 0.5   # inside the hold
+            zoomed_peak, zoomed_early = gray(folder / tight_c["file"], pk), gray(folder / tight_c["file"], 0.5)
+            frame(folder / tight_c["file"], pk, shots / f"punch_{mode}.png")
+            frame(folder / tight_c["file"], max(0.5, tight_c["punches"][0] - 0.5), shots / f"punch_{mode}_before.png")
+            p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, "--zoom-punch", "off",
+                     "--headline", "on", "--campaign", "acme"], base)
+            check(p.stdout.count("Rendering ") == 2, f"{mode}: turning punch-ins off re-renders (fingerprint)")
+            flat = folder / tight_c["file"]
+            d_peak = float(_np.abs(zoomed_peak - gray(flat, pk)).mean())
+            d_early = float(_np.abs(zoomed_early - gray(flat, 0.5)).mean())
+            check(d_peak > 3 * max(d_early, 0.5), f"{mode}: picture zoomed at the punch-in, unchanged before it "
+                                                  f"(diff {d_peak:.1f} vs {d_early:.1f})")
+    # Face mode falls back to blur on the test pattern, so run the face filtergraph directly.
+    fg = build_filter("face", 1920, 1080, cfg_auto, 1.02, "420", None, 30, punches=[1.2])
+    out_face = base / "punch face.mp4"
+    subprocess.run([FF, "-v", "error", "-y", "-ss", "10", "-i", str(vid), "-t", "4", "-filter_complex", fg,
+                    "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", str(out_face)], check=False)
+    fv = [s_ for s_ in probe(out_face)["streams"] if s_["codec_type"] == "video"] if out_face.exists() else []
+    check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
+          "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
+
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     for f in failures:

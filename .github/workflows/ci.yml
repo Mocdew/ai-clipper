@@ -61,4 +61,5 @@ jobs:
           "$VPY" tests/test_signals.py
           "$VPY" tests/test_tighten.py
           "$VPY" tests/test_headline.py
+          "$VPY" tests/test_punch.py
           "$VPY" tests/e2e_test.py --lite

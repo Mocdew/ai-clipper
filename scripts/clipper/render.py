@@ -10,8 +10,9 @@ import subprocess
 from pathlib import Path
 
 from .captions import headline_ass, write_ass
+from . import punch as punch_mod
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
-from .util import ClipperError, _bin, log, need_ffmpeg, run_ffmpeg, slugify
+from .util import ClipperError, _bin, log, need_ffmpeg, read_json, run_ffmpeg, slugify
 
 OUT_W, OUT_H = 1080, 1920
 
@@ -213,9 +214,20 @@ def join_filter(groups: list[list[tuple[float, float]]], fps: int) -> str:
     return ";".join(chains)
 
 
+def _zoompan(label_in: str, w: int, h: int, punches: list[float], base: float, fps: int, label_out: str) -> str:
+    """Animated centre zoom (punch-ins) on a stream already at `fps`; output stays w x h."""
+    z = punch_mod.zoom_expr(punches, base, fps)
+    return (f"[{label_in}]zoompan=z='{z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:"
+            f"s={w}x{h}:fps={fps}[{label_out}]")
+
+
 def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop_x_expr: str | None,
-                 ass_name: str | None, fps: int, src: str = "0:v") -> str:
+                 ass_name: str | None, fps: int, src: str = "0:v", punches: list[float] | None = None) -> str:
     chains = []
+    if punches:
+        # zoompan counts frames, so give it a constant frame rate from the start.
+        chains.append(f"[{src}]fps={fps}[srcf]")
+        src = "srcf"
     if mode == "face":
         crop_h = src_h
         crop_w = _even(min(src_w, src_h * 9 / 16))
@@ -247,11 +259,19 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
         chains.append(_fill("camc", OUT_W, top_h, "top"))
         chains.append(f"[game]crop={gw}:{gh}:{gx}:{gy}[gamec]")
         chains.append(_fill("gamec", OUT_W, bot_h, "bot"))
-        chains.append("[top][bot]vstack=inputs=2[base]")
+        top = "top"
+        if punches:  # punch in on the facecam (the reaction), not the gameplay
+            chains.append(_zoompan("top", OUT_W, top_h, punches, 1.0, fps, "topz"))
+            top = "topz"
+        chains.append(f"[{top}][bot]vstack=inputs=2[base]")
     else:
         raise ClipperError(f"Unknown reframe mode {mode}")
     last = "base"
-    if zoom > 1.001:
+    if punches and mode != "split":
+        # The variation zoom is folded into the punch-in zoom (one scaling step).
+        chains.append(_zoompan(last, OUT_W, OUT_H, punches, max(1.0, zoom), fps, "zoomed"))
+        last = "zoomed"
+    elif zoom > 1.001:
         zw, zh = _even(OUT_W * zoom), _even(OUT_H * zoom)
         chains.append(f"[{last}]scale={zw}:{zh},crop={OUT_W}:{OUT_H}[zoomed]")
         last = "zoomed"
@@ -267,7 +287,8 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
 RENDER_VERSION = 2
 
 
-def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None) -> str:
+def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
+                       punches: list[float] | None = None) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
     Captions (words, style, size, position) are covered by the .ass text itself.
@@ -287,6 +308,9 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
+    if punches:  # only when there are any, so clips without punch-ins keep their old key
+        key["punches"] = {"t": [round(float(t), 2) for t in punches],
+                          "shape": [punch_mod.AMOUNT, punch_mod.RAMP_IN, punch_mod.HOLD, punch_mod.RAMP_OUT]}
     blob = json.dumps(key, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -319,6 +343,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
     var = cfg.get("variation") or {}
     use_var = bool(var.get("enabled", True))
     mode_cfg = cfg.get("reframe", "face")
+    signals = read_json(folder / "signals.json") if punch_mod.punch_mode(cfg) == "auto" else None
     need_ffmpeg(captions=bool(cap_cfg.get("enabled", True)) or show_head)
     encoder = None  # picked on the first clip that needs rendering
     results = []
@@ -355,7 +380,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             cap_words = remap_words(words, keeps) if cap_cfg.get("enabled", True) else []
             ass_text = write_ass(work / ass_name, cap_words, 0.0, dur, cap_cfg,
                                  font_size=size, position_y=pos_y, headline=head).read_text(encoding="utf-8")
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
+        punches = punch_mod.punches_for(words, signals, keeps, dur, cfg)
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, punches)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
         if cached:
@@ -380,7 +406,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             if out.exists():
                 log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
             how = [mode] + ([note] if note else []) + ([f"{len(groups)} parts joined"] if len(groups) > 1 else []) \
-                + ([f"tightened -{cut:.1f}s"] if cut >= 0.05 else [])
+                + ([f"tightened -{cut:.1f}s"] if cut >= 0.05 else []) \
+                + ([f"{len(punches)} punch-in{'s' if len(punches) > 1 else ''}"] if punches else [])
             log(f"[{i}/{len(moments)}] Rendering {out.name} ({dur:.0f}s, {', '.join(how)})")
             if encoder is None:
                 encoder = pick_encoder(vcfg)
@@ -388,7 +415,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                     log(f"Encoding with the hardware encoder {encoder}")
             if len(keeps) == 1:
                 inputs = ["-ss", f"{keeps[0][0]:.3f}", "-i", video, "-t", f"{dur:.3f}"]
-                fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps)
+                fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps, punches=punches)
                 amap = "0:a:0?"
             else:
                 # One input per segment (fast seek), then trim + join the kept pieces.
@@ -396,7 +423,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 for g in groups:
                     inputs += ["-ss", f"{g[0][0]:.3f}", "-t", f"{g[-1][1] - g[0][0] + 0.1:.3f}", "-i", video]
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
-                                                                   ass_name, fps, src="cv")
+                                                                   ass_name, fps, src="cv", punches=punches)
                 amap = "[ca]"
 
             def encode(enc: str) -> None:
@@ -426,5 +453,5 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         results.append({**rec, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
-                        "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})
+                        "zoom": round(zoom, 3), "punches": punches, "caption_size": round(size), "caption_y": round(pos_y, 3)})
     return results

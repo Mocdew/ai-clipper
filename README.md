@@ -190,6 +190,13 @@ without one, the clip's title is used. It is burned in with the captions (no ext
 pass), wraps to at most 2 lines, and fades out. Font, size, colours and position are under
 `headline:` in `config.default.yaml`.
 
+### Zoom punch-ins
+
+Clips get a quick, smooth zoom-in (about 12%) when the speaker gets loud, raises their
+voice, says something strong ("never", "insane", a "!") or the room laughs or claps. At most
+one every 4 seconds, never in the first second, and in split mode only the facecam zooms.
+Turn them off with `--zoom-punch off` or `zoom_punch: off` in `clipper.yaml`.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -242,6 +249,7 @@ switches to **lite** mode automatically:
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)
+- No zoom punch-ins
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips
 are a little softer (cropped from 720p). `probe` and `check` say which mode is active. To
