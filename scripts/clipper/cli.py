@@ -385,6 +385,44 @@ def cmd_frame(a) -> int:
     return 0
 
 
+def _analytics_root(a, cfg: dict) -> Path:
+    root = a.root or (cfg.get("analytics") or {}).get("root") or "clips-output"
+    return Path(root).expanduser().resolve()
+
+
+def cmd_analytics_import(a) -> int:
+    from .analytics import import_export
+    cfg = _cfg(a)
+    root = _analytics_root(a, cfg)
+    s = import_export(Path(a.file).expanduser(), a.platform, root, cfg)
+    print(f"Imported {s['rows']} {s['platform']} posts ({s['new']} new, {s['updated']} updated): "
+          f"{s['matched']} matched to clips under {root}, {len(s['unmatched'])} unmatched.")
+    if s["unmatched"]:
+        print("\nUnmatched (link by hand: clipper_cli.py analytics link <row-id> <clip file>):")
+        for r in s["unmatched"]:
+            when = (r.get("published") or "")[:10]
+            print(f"  {r['row_id']}  {when}  {(r.get('title') or r.get('url') or '')[:70]}")
+            for c in r.get("candidates") or []:
+                print(f"      maybe {c['file']} (similarity {c['score']:.2f})")
+    print(f"\nSaved to {s['store']}. See `clipper_cli.py analytics report`.")
+    return 0
+
+
+def cmd_analytics_link(a) -> int:
+    from .analytics import link
+    rec = link(a.row_id, a.clip_file, _cfg(a))
+    print(f"Linked {rec['row_id']} ({rec['platform']}: {(rec.get('title') or '')[:60]}) -> {rec['clip']['file']} "
+          f"in {rec['clip']['folder']}")
+    return 0
+
+
+def cmd_analytics_report(a) -> int:
+    from .analytics import build_report, load_store
+    cfg = _cfg(a)
+    print(build_report(load_store(cfg), cfg, top=a.top))
+    return 0
+
+
 # -------------------------------------------------------------------- parser
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="clipper_cli.py", description="Clipsmith: long video -> captioned 9:16 clips")
@@ -468,6 +506,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--compare", help="an older results-*.json to show changes against")
     common(p, clips=False)
     p.set_defaults(func=cmd_bench)
+
+    p = sub.add_parser("analytics", help="import platform analytics exports and see what performed")
+    asub = p.add_subparsers(dest="analytics_cmd", required=True)
+    q = asub.add_parser("import", help="import a CSV/XLSX/JSON/ZIP you exported from TikTok, YouTube or Instagram")
+    q.add_argument("file")
+    q.add_argument("--platform", choices=["tiktok", "youtube", "instagram"],
+                   help="which platform the export is from (detected from the columns when left out)")
+    q.add_argument("--root", help="folder holding your clip folders (default ./clips-output)")
+    q.set_defaults(func=cmd_analytics_import)
+    q = asub.add_parser("link", help="match an imported row to a clip by hand")
+    q.add_argument("row_id", help="row ID shown by `analytics import` / `analytics report`")
+    q.add_argument("clip_file", help="the rendered clip, e.g. clips-output/<video>/clips/01_title.mp4")
+    q.set_defaults(func=cmd_analytics_link)
+    q = asub.add_parser("report", help="top and bottom clips, and which features go with retention and shares")
+    q.add_argument("--top", type=int, default=5, help="how many top/bottom clips to show (default 5)")
+    q.set_defaults(func=cmd_analytics_report)
 
     p = sub.add_parser("frame", help="save a screenshot with a grid (to find split-screen boxes)")
     p.add_argument("folder")
