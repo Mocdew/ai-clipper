@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- New `candidates` command for long videos: a shortlist of ~30 strong, distinct clip windows
+  (`--k`), each printed with its score, the signals that fired, and 15 s of context before
+  and 10 s after (`--context`, `--after`); saved to `candidates.json`. Near-duplicates are
+  removed (non-maximum suppression) and no more than 30% of the list comes from any tenth of
+  the video. Windows that change topic halfway are penalised, using a small local sentence
+  embedding model (all-MiniLM-L6-v2, 23 MB, downloaded once with a checksum) or word overlap
+  in lite mode; cached in `topics.json`. New `candidates.topic_model` setting. The heuristic
+  picker now picks from this list, and the skill judges it instead of the full transcript for
+  videos over ~30 minutes. `bench --ai candidates` measures the list's recall.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to
