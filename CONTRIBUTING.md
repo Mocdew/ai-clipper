@@ -53,6 +53,19 @@ bug reports, docs fixes, new reframe modes, caption styles, LLM providers, trans
    claude --plugin-dir .
    ```
 
+### Changing dependencies
+
+`scripts/requirements.txt` is the source; setup installs the pinned versions in
+`scripts/requirements.lock`. After editing `requirements.txt`, re-pin (needs
+[uv](https://docs.astral.sh/uv/)) and commit both files:
+
+```
+python3 scripts/setup_env.py --lock
+```
+
+`tests/test_setup_env.py` fails while the lock is out of date. Until it's re-pinned, setup
+installs straight from `requirements.txt`.
+
 ## Where things live
 
 | Path | What it does |

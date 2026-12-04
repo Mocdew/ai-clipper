@@ -83,6 +83,25 @@ in your user data folder (not inside the plugin, so updates don't wipe it):
 /ai-clipper:setup
 ```
 
+Setup uses [uv](https://docs.astral.sh/uv/) when it's installed (much faster), otherwise
+pip; both install the pinned versions in `scripts/requirements.lock`. To add uv just for
+Clipsmith (into its data folder): `python3 scripts/setup_env.py --install-uv`.
+
+### Docker
+
+Prefer a container? The image has Python, ffmpeg with libass, deno and the packages
+ready. It runs the standalone CLI, so pick moments with `--ai heuristic` (or an LLM
+provider, see [Running without Claude](#running-without-claude-standalone)):
+
+```
+docker build -t clipsmith .
+docker run --rm -v "$PWD:/work" clipsmith run "<url>" --clips 5 --ai heuristic
+```
+
+Clips land in `./clips-output`. A local file works too if it's in the current folder
+(`run "my video.mp4"`). Add `-v clipsmith-models:/opt/clipsmith/models` to keep the Whisper
+model between runs. The container uses the CPU (no GPU passthrough).
+
 ### Antigravity CLI (Google's Gemini agent)
 
 Gemini CLI was replaced by Antigravity CLI (`agy`). The same repo installs there as a

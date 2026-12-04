@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Faster setup with uv: `setup_env.py` creates the venv and installs packages with
+  [uv](https://docs.astral.sh/uv/) when it's on PATH (or after `--install-uv`, which puts it
+  in the data folder), else with pip as before (`--no-uv` forces pip). An existing venv is
+  upgraded in place, and setup falls back to pip if uv fails. Versions are pinned in
+  `scripts/requirements.lock` (all platforms; re-pin with `setup_env.py --lock`); yt-dlp
+  is always updated to the newest. Same venv location and `check` output.
+- Docker image: `docker build -t clipsmith .` then
+  `docker run --rm -v "$PWD:/work" clipsmith run "<url>" --clips 5 --ai heuristic`.
+  CI builds it (not pushed) and runs setup with uv on all three OSes.
 - Tests: `python3 tests/run_tests.py` runs every `tests/test_*.py` (pytest when installed,
   else each file as a script; `--coverage` prints coverage of `scripts/clipper`). CI uses it,
   so new test files run automatically. New unit tests for select.py, captions.py, render.py,

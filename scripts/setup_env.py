@@ -5,9 +5,16 @@ Creates a virtual environment in a per-user data folder (NOT inside the plugin
 folder, which Claude Code replaces on every update), installs the Python
 packages, and checks for ffmpeg and a GPU (NVIDIA, or Apple Silicon via mlx-whisper).
 
-    python3 setup_env.py            # create/update the venv
-    python3 setup_env.py --check    # only report what's missing
-    python3 setup_env.py --gpu      # also install NVIDIA CUDA libraries for Whisper
+    python3 setup_env.py              # create/update the venv
+    python3 setup_env.py --check      # only report what's missing
+    python3 setup_env.py --gpu        # also install NVIDIA CUDA libraries for Whisper
+    python3 setup_env.py --install-uv # first install uv (fast installer) into the data folder
+    python3 setup_env.py --no-uv      # use pip even if uv is installed
+    python3 setup_env.py --lock       # maintainers: re-pin requirements.lock (needs uv)
+
+Packages are installed with uv (https://docs.astral.sh/uv/, many times faster than pip)
+when it is on PATH or in the data folder, else with pip. Both install the pinned versions
+in requirements.lock, generated from requirements.txt.
 
 Data folder (override with the AI_CLIPPER_HOME environment variable):
     Windows: %LOCALAPPDATA%\\ai-clipper
@@ -23,10 +30,13 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REQUIREMENTS = HERE / "requirements.txt"
+LOCK = HERE / "requirements.lock"
+LOCK_PYTHON = "3.10"   # oldest Python the lock must work on (MIN_PY)
 MIN_PY = (3, 10)
 IMPORTS = ["yt_dlp", "faster_whisper", "cv2", "numpy", "yaml", "requests"]
 
@@ -82,6 +92,8 @@ def requirements_hash() -> str:
         data = REQUIREMENTS.read_bytes()
     except OSError:
         return ""
+    if LOCK.exists():
+        data += LOCK.read_bytes()
     if apple_silicon():
         data += (MLX_WHISPER + " " + " ".join(MLX_DEPS)).encode()
     return hashlib.sha256(data).hexdigest()[:16]
@@ -96,6 +108,73 @@ def mlx_ok() -> bool:
         return out.returncode == 0
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------- uv
+UV_INSTALLER = {"Windows": "irm https://astral.sh/uv/install.ps1 | iex",
+                "other": "curl -LsSf https://astral.sh/uv/install.sh | sh"}
+
+
+def uv_home() -> Path:
+    """Where --install-uv puts uv: inside the data folder, nothing added to PATH."""
+    return data_dir() / "uv"
+
+
+def uv_bin() -> str | None:
+    """uv on PATH, else the copy --install-uv put in the data folder."""
+    if os.environ.get("AI_CLIPPER_NO_UV"):
+        return None
+    local = uv_home() / ("uv.exe" if platform.system() == "Windows" else "uv")
+    return shutil.which("uv") or (str(local) if local.exists() else None)
+
+
+def install_uv() -> str | None:
+    """Install uv into the data folder with Astral's official standalone installer."""
+    uv_home().mkdir(parents=True, exist_ok=True)
+    # UV_UNMANAGED_INSTALL: put the binaries in that folder; no PATH or shell profile changes.
+    env = {**os.environ, "UV_UNMANAGED_INSTALL": str(uv_home())}
+    if platform.system() == "Windows":
+        cmd = ["powershell", "-ExecutionPolicy", "ByPass", "-NoProfile", "-Command", UV_INSTALLER["Windows"]]
+    elif shutil.which("curl"):
+        cmd = ["sh", "-c", UV_INSTALLER["other"]]
+    else:
+        print("Can't install uv: curl was not found. Continuing with pip.")
+        return None
+    print("Installing uv into the data folder...")
+    try:
+        ok = subprocess.call(cmd, env=env) == 0
+    except OSError:
+        ok = False
+    uv = uv_bin()
+    if not ok or not uv:
+        print("uv could not be installed; continuing with pip.")
+        return None
+    return uv
+
+
+def lock_current() -> bool:
+    """requirements.lock exists and was made from the current requirements.txt."""
+    try:
+        head = LOCK.read_text(encoding="utf-8").splitlines()[:10]
+        want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return False
+    return f"# requirements.txt sha256: {want}" in head
+
+
+def write_lock(uv: str) -> int:
+    """Re-pin every package in requirements.txt for all platforms (maintainers only)."""
+    cmd = [uv, "pip", "compile", str(REQUIREMENTS), "--universal", "--python-version", LOCK_PYTHON,
+           "--quiet", "--no-header", "-o", str(LOCK)]
+    if run(cmd) != 0:
+        return 2
+    want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()[:16]
+    header = ("# Pinned versions of requirements.txt for every platform. Don't edit by hand; after\n"
+              "# changing requirements.txt run:  python3 scripts/setup_env.py --lock\n"
+              f"# requirements.txt sha256: {want}\n")
+    LOCK.write_text(header + LOCK.read_text(encoding="utf-8"), encoding="utf-8")
+    print(f"Wrote {LOCK}")
+    return 0
 
 
 # ---------------------------------------------------------------- detection
@@ -303,7 +382,53 @@ def run(cmd: list[str]) -> int:
     return subprocess.call(cmd)
 
 
-def setup(gpu: bool | None) -> int:
+def python_exe(py: list[str]) -> str:
+    """The interpreter path behind a find_python() command (e.g. ["py", "-3.12"] on Windows)."""
+    try:
+        out = subprocess.run(py + ["-c", "import sys; print(sys.executable)"], capture_output=True,
+                             text=True, timeout=30)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return py[0]
+
+
+def create_venv(py: list[str], uv: str | None) -> bool:
+    print("Creating virtual environment...")
+    # --seed puts pip in the venv too, so the pip path keeps working on a uv-made venv.
+    if uv and run([uv, "venv", "--seed", "--quiet", "--python", python_exe(py), str(venv_dir())]) == 0:
+        return True
+    if uv:
+        print("uv could not create the venv; trying Python's venv module.")
+    return run(py + ["-m", "venv", str(venv_dir())]) == 0
+
+
+def installer(vpy: str, uv: str | None) -> list[str]:
+    """Command prefix that installs packages into the venv: uv when available, else pip."""
+    return [uv, "pip", "install", "--python", vpy, "--quiet"] if uv else [vpy, "-m", "pip", "install", "-q"]
+
+
+def install_requirements(vpy: str, uv: str | None) -> bool:
+    """Pinned versions from requirements.lock (or requirements.txt if the lock is out of date
+    or doesn't install on this Python), then the newest yt-dlp."""
+    inst = installer(vpy, uv)
+    ok = False
+    if lock_current():
+        ok = run(inst + ["-r", str(LOCK)]) == 0
+        if not ok:
+            print("The pinned versions didn't install here; installing from requirements.txt instead.")
+    elif LOCK.exists():
+        print("requirements.lock is older than requirements.txt; installing from requirements.txt.")
+    if not ok:
+        ok = run(inst + ["--upgrade", "-r", str(REQUIREMENTS)]) == 0
+    if ok:
+        # YouTube changes often and an old yt-dlp stops working, so it is never held back.
+        run(inst + ["--upgrade", "yt-dlp"])
+    return ok
+
+
+def setup(gpu: bool | None, use_uv: bool = True, get_uv: bool = False) -> int:
     print(f"Data folder: {data_dir()}")
     py = find_python()
     if not py:
@@ -311,32 +436,50 @@ def setup(gpu: bool | None) -> int:
         print("Install it with:  " + install_hint_python())
         return 2
     data_dir().mkdir(parents=True, exist_ok=True)
+    uv = None
+    if use_uv:
+        uv = uv_bin() or (install_uv() if get_uv else None)
     if not venv_python().exists():
-        print("Creating virtual environment...")
-        if run(py + ["-m", "venv", str(venv_dir())]) != 0:
+        if not create_venv(py, uv):
             print("Could not create the venv. On Debian/Ubuntu: sudo apt-get install python3-venv")
             return 2
     vpy = str(venv_python())
-    print("Installing Python packages (first time takes a few minutes)...")
-    run([vpy, "-m", "pip", "install", "--upgrade", "pip", "-q"])
-    if run([vpy, "-m", "pip", "install", "-q", "--upgrade", "-r", str(REQUIREMENTS)]) != 0:
+    t0 = time.time()
+    if uv:
+        print(f"Installing Python packages with uv ({uv})...")
+    else:
+        print("Installing Python packages (first time takes a few minutes)...")
+        if use_uv:
+            print("Tip: setup is much faster with uv. Run setup with --install-uv to add it to the data folder.")
+        run([vpy, "-m", "pip", "install", "--upgrade", "pip", "-q"])
+    ok = install_requirements(vpy, uv)
+    if not ok and uv:
+        print("uv failed; trying again with pip...")
+        uv = None
+        run([vpy, "-m", "ensurepip", "--upgrade"])  # a venv made without pip
+        run([vpy, "-m", "pip", "install", "--upgrade", "pip", "-q"])
+        ok = install_requirements(vpy, None)
+    if not ok:
         print("Package install failed. Check your internet connection and try again.")
         return 2
+    inst = installer(vpy, uv)
     if apple_silicon():
         print("Apple Silicon: installing mlx-whisper so Whisper runs on the Mac's GPU...")
-        if (run([vpy, "-m", "pip", "install", "-q", "--upgrade", "--no-deps", MLX_WHISPER]) != 0
-                or run([vpy, "-m", "pip", "install", "-q", "--upgrade"] + MLX_DEPS) != 0):
+        if (run(inst + ["--upgrade", "--no-deps", MLX_WHISPER]) != 0
+                or run(inst + ["--upgrade"] + MLX_DEPS) != 0):
             print("mlx-whisper failed to install; Whisper will use the CPU (slower but works).")
     nvidia = has_nvidia_gpu()
     if gpu is None:
         gpu = nvidia and platform.system() in ("Windows", "Linux")
     if gpu:
         print("NVIDIA GPU found: installing CUDA libraries for Whisper (cuBLAS + cuDNN)...")
-        if run([vpy, "-m", "pip", "install", "-q", "nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]) != 0:
+        if run(inst + ["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]) != 0:
             print("CUDA libraries failed to install; Whisper will fall back to the CPU.")
             gpu = False
+    print(f"Packages installed in {time.time() - t0:.0f}s ({'uv' if uv else 'pip'}).")
     env = load_env()
-    env.update({"requirements_hash": requirements_hash(), "cuda": bool(gpu), "python": " ".join(py)})
+    env.update({"requirements_hash": requirements_hash(), "cuda": bool(gpu), "python": " ".join(py),
+                "installer": "uv" if uv else "pip"})
     env_file().write_text(json.dumps(env, indent=2), encoding="utf-8")
     print()
     st = report()
@@ -355,7 +498,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print status as JSON")
     ap.add_argument("--gpu", dest="gpu", action="store_true", default=None, help="install CUDA libraries")
     ap.add_argument("--no-gpu", dest="gpu", action="store_false", help="skip CUDA libraries")
+    ap.add_argument("--no-uv", action="store_true", help="install with pip even if uv is available")
+    ap.add_argument("--install-uv", action="store_true",
+                    help="if uv isn't installed, install it into the data folder first (official installer)")
+    ap.add_argument("--lock", action="store_true", help="re-pin requirements.lock from requirements.txt (needs uv)")
     a = ap.parse_args(argv)
+    if a.lock:
+        uv = uv_bin()
+        if not uv:
+            print("--lock needs uv: https://docs.astral.sh/uv/getting-started/installation/")
+            return 2
+        return write_lock(uv)
     if a.check:
         st = report()
         if a.json:
@@ -363,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print_report(st)
         return 0 if st["ready"] else 1
-    return setup(a.gpu)
+    return setup(a.gpu, use_uv=not a.no_uv, get_uv=a.install_uv)
 
 
 if __name__ == "__main__":
