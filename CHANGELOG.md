@@ -5,6 +5,12 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Tests: `python3 tests/run_tests.py` runs every `tests/test_*.py` (pytest when installed,
+  else each file as a script; `--coverage` prints coverage of `scripts/clipper`). CI uses it,
+  so new test files run automatically. New unit tests for select.py, captions.py, render.py,
+  outputs.py and util.py; `test_caption_presets.py` no longer needs pytest. Dev-only tools
+  are in `scripts/requirements-dev.txt`. Lint now uses ruff's default rules plus import
+  order and bugbear (`ruff.toml`).
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

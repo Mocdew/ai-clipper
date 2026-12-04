@@ -200,7 +200,7 @@ def join_filter(groups: list[list[tuple[float, float]]], fps: int) -> str:
         for k, (a, b) in enumerate(g):
             v_in = f"{vin}_{k}" if len(g) > 1 else vin
             a_in = f"{ain}_{k}" if len(g) > 1 else ain
-            s0, s1, ln = a - base, b - base, b - a
+            s0, ln = a - base, b - a
             # Video by frame number (exact after fps=), audio to the microsecond.
             f0 = round(s0 * fps)
             f1 = f0 + max(1, round(ln * fps))
@@ -236,9 +236,9 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
         bot_h = OUT_H - top_h
 
         def box(b):
-            l, t, w, h = [float(v) for v in b]
-            w, h = max(0.02, min(1 - l, w)), max(0.02, min(1 - t, h))
-            return (_even(src_w * w), _even(src_h * h), int(src_w * l), int(src_h * t))
+            left, t, w, h = [float(v) for v in b]
+            w, h = max(0.02, min(1 - left, w)), max(0.02, min(1 - t, h))
+            return (_even(src_w * w), _even(src_h * h), int(src_w * left), int(src_h * t))
 
         fw, fh, fx, fy = box(sp.get("facecam_box", [0, 0, 0.25, 0.3]))
         gw, gh, gx, gy = box(sp.get("gameplay_box", [0, 0, 1, 1]))

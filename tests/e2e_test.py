@@ -273,7 +273,6 @@ def main() -> int:
     p = run(["select", str(folder), "--ai", "heuristic", "--clips", "3", "--campaign", "acme"], base)
     hm = json.loads((folder / "moments.json").read_text())
     check(len(hm) >= 2, f"heuristic picked {len(hm)} moments")
-    text_all = " ".join(w["word"] for w in words)
     check(not any("sponsor" in (m["captions"][0].lower() + m["title"].lower()) for m in hm), "heuristic skipped banned word / ad read")
     p = run(["render", str(folder), "--reframe", "blur", "--force", "--campaign", "acme"], base)
     check("DONE:" in p.stdout, "render from heuristic moments")
@@ -371,6 +370,7 @@ def main() -> int:
 
     print("\n[15] tighter clips (filler + pause cuts) and multi-segment clips")
     import re as _re
+
     from clipper.render import snap_keeps
     from clipper.tighten import kept_seconds, plan_keeps
     tr = fake_transcript()
