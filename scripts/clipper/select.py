@@ -262,6 +262,40 @@ def _snap_segments(segs, words, lo, hi, max_s, k, warnings) -> list[tuple[int, i
     return out
 
 
+# Fields the review page (`review` command) adds to a moment; carried through to clips.json.
+REVIEW_KEYS = ("headline", "approved", "reject_reason", "note", "keep_times", "original")
+
+
+def _exact_moment(m: dict, s: float, e: float, words: list[dict], lo: float, hi: float, cfg: dict,
+                  k: int, banned: list[str], warnings: list[str]) -> dict | None:
+    """A moment whose times the user set by hand in the review page ("keep_times": true):
+    no snapping to sentences, only kept inside the video and joined parts tidied up."""
+    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+    raw = _parse_segments(m.get("segments")) or [(s, e)]
+    spans: list[list[float]] = []
+    for a, b in sorted((max(a, lo), min(b, hi)) for a, b in raw):
+        if b - a < (MIN_SEGMENT_SECONDS if len(raw) > 1 else 2.0):
+            continue
+        if spans and a <= spans[-1][1] + 0.05:
+            spans[-1][1] = max(spans[-1][1], b)   # overlapping parts become one
+        else:
+            spans.append([a, b])
+    if not spans:
+        warnings.append(f"Moment {k + 1} ({fmt_time(s)}) is too short or outside the video; skipped.")
+        return None
+    if len(spans) > MAX_SEGMENTS:
+        warnings.append(f"Moment {k + 1} has {len(spans)} segments; only the first {MAX_SEGMENTS} are used.")
+        spans = spans[:MAX_SEGMENTS]
+    total = sum(b - a for a, b in spans)
+    if not min_s <= total <= max_s:
+        warnings.append(f"Moment {k + 1} ({fmt_time(spans[0][0])}) is {total:.0f}s (allowed {min_s:.0f}-"
+                        f"{max_s:.0f}s); kept as you set it.")
+    text = " … ".join(" ".join(w["word"] for w in words if a <= (w["start"] + w["end"]) / 2 <= b)
+                      for a, b in spans)
+    segs = [[round(a, 2), round(b, 2)] for a, b in spans] if len(spans) > 1 else None
+    return _moment_record(m, spans[0][0], spans[-1][1], total, text, banned, warnings, segments=segs)
+
+
 def _moment_record(m: dict, a: float, b: float, duration: float, text: str, banned: list[str],
                    warnings: list[str], segments: list | None = None) -> dict:
     hits = [bw for bw in banned if re.search(r"\b" + re.escape(bw) + r"\b", text.lower())]
@@ -278,6 +312,7 @@ def _moment_record(m: dict, a: float, b: float, duration: float, text: str, bann
            "captions": caps[:3], "text": text, "banned_hits": hits}
     if segments:
         rec["segments"] = segments
+    rec.update({k: m[k] for k in REVIEW_KEYS if m.get(k) is not None})
     if hits:
         warnings.append(f"'{title}' contains banned word(s): {', '.join(hits)}.")
     return rec
@@ -303,6 +338,11 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             continue
         if e < s:
             s, e = e, s
+        if m.get("keep_times"):
+            rec = _exact_moment(m, s, e, words, lo, hi, cfg, k, banned, warnings)
+            if rec:
+                cleaned.append(rec)
+            continue
         parts = None
         raw_segs = _parse_segments(m.get("segments"))
         if raw_segs:

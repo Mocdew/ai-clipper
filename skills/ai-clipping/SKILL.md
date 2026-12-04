@@ -174,6 +174,19 @@ Keep it short:
   posting. `post_queue.csv` has a suggested schedule for a scheduler like Postiz or Buffer."
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
   to several accounts.
+- one line: "To fix a clip yourself (move start/end, approve/reject, edit captions) and
+  re-render it, ask me to open the review editor."
+
+### Review editor (when the user wants to tweak clips)
+When the user asks to adjust, trim, approve/reject or re-caption clips themselves, start
+`CLI review "<folder>"` **in the background** (it is a small server that keeps running), wait
+for the `REVIEW_URL:` line in its output and give the user that link (it opens the browser by
+itself; add `--no-open` if they only want the link). It only listens on 127.0.0.1. Their edits
+land in `moments.json` (old version: `moments.prev.json`) and `edits.jsonl`, and the page's
+*Re-render changed clips* button re-renders with the same settings as the last render. Stop
+the background process when they say they're done. A moment with `"keep_times": true` (set by
+the editor) is rendered with exactly the times written, without snapping; remove that key if
+you change its times by hand and want them snapped again.
 
 ## Campaigns
 If the user wants to save a campaign brief (required mentions, hashtags, banned words),

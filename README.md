@@ -173,6 +173,32 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Editing clips in the browser (review)
+
+Opening `review.html` by double-clicking shows the clips read-only. To fix clips, run
+`review` (or ask Claude to *"open the review editor"*):
+
+```
+python3 "<plugin>/scripts/clipper_cli.py" review "clips-output/<name>"
+```
+
+It starts a small web server on your own computer only (`127.0.0.1`, with a random secret in
+the link) and opens the review page as an editor. For each clip you can:
+
+- move the start and end (±0.5 s, ±2 s, or click a word in the transcript strip under the
+  clip), with an optional *Snap to sentence*; for a joined clip, adjust or remove each part;
+- preview the new times on the source video, see which words are in, out, or cut by
+  tightening;
+- approve or reject it (with a reason: weak hook, needs context, boring, wrong crop, other)
+  and add a note; rejected clips are left out of `post_queue.csv` and `captions.txt`;
+- edit the title, headline and post captions.
+
+*Re-render changed clips* renders only what changed (everything else comes from the render
+cache) with the same settings as the last render. Edits are saved to `moments.json` (the
+version from before the session is kept as `moments.prev.json`) and logged in `edits.jsonl`
+in the clip folder. Press Ctrl+C in the terminal to stop the server. Set `review.port` in
+`clipper.yaml` for a fixed port.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -308,7 +334,7 @@ with a thin outline. Choose `boxed` for a semi-transparent background or
 | Computer freezes or is very slow while clipping | Use lite mode: `--performance lite` or `performance: lite` in `clipper.yaml`. |
 | Captions in the wrong language | Set `language: en` (or your language code) in `clipper.yaml`. |
 | Face mode shows a blurred background | Faces were found in under 30% of frames (gameplay, B-roll), so it fell back to blur. Use split mode for streams. |
-| Clip cut too early or too late | Ask Claude to adjust it, or edit `moments.json` and render again. Times snap to word and sentence boundaries. |
+| Clip cut too early or too late | Run `review` and nudge it in the browser, ask Claude to adjust it, or edit `moments.json` and render again. Times snap to word and sentence boundaries. |
 | Windows: path with spaces | Supported; keep quotes around paths if you run commands yourself. |
 | Plugin updated, packages outdated | `check` says "re-run setup"; run `/ai-clipper:setup`. |
 
@@ -324,6 +350,7 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
+python3 tests/test_review.py       # review editor API + local server unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

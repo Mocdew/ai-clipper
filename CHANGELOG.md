@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Review editor: `clipper_cli.py review <folder> [--port 0] [--no-open]` serves `review.html`
+  from a local server (127.0.0.1 only, secret token in the link) and turns it into an editor:
+  nudge start/end (±0.5 s / ±2 s, or click a transcript word), snap to sentence, adjust or
+  remove the parts of a joined clip, preview on the source video, approve/reject with a
+  reason, edit title, headline and post captions, then *Re-render changed clips* (unchanged
+  clips come from the render cache). Edits go to `moments.json` (previous version kept as
+  `moments.prev.json`) and an append-only `edits.jsonl`. Rejected clips are left out of
+  `post_queue.csv`. Renders save their command-line settings in `render_args.json` so
+  re-renders match. New `review:` settings. Opening `review.html` directly stays read-only.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

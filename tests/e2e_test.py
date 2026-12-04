@@ -6,7 +6,7 @@
 Creates a 3-minute synthetic video (test pattern + tone with a loud section), a fake
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
 three reframe modes, heuristic mode, batch mode, the LLM JSON parser and the
-selection benchmark on its synthetic cases.
+selection benchmark on its synthetic cases, and the review editor (local server API + re-render).
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
@@ -132,6 +132,85 @@ def check_outputs(folder: Path, n: int, label: str) -> list[dict]:
 def frame(video: Path, t: float, out: Path) -> None:
     subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(t), "-i", str(video),
                     "-frames:v", "1", "-vf", "scale=360:640", str(out)], check=True)
+
+
+def review_step(base: Path, folder: Path) -> None:
+    """The review editor: start the local server, edit a clip through its API, re-render it."""
+    import os
+    import re
+    import time
+    import urllib.error
+    import urllib.request
+    print("\n[16] review editor (local server: edit a clip, re-render)")
+    before = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    log_path = base / "review server.log"
+    with open(log_path, "w", encoding="utf-8") as out:
+        proc = subprocess.Popen([PY, str(CLI), "review", str(folder), "--port", "0", "--no-open"], cwd=str(base),
+                                stdout=out, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        url, text = None, ""
+        for _ in range(300):
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            found = re.search(r"REVIEW_URL: (\S+)", text)
+            if found or proc.poll() is not None:
+                url = found.group(1) if found else None
+                break
+            time.sleep(0.2)
+        check(bool(url) and url.startswith("http://127.0.0.1:"), f"review server listens on 127.0.0.1 ({url})")
+        if not url:
+            print(text[-2000:])
+            return
+
+        def call(path, body=None, base_url=url):
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            req = urllib.request.Request(base_url + path, data=data,
+                                         headers={"Content-Type": "application/json"} if data else {})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    raw = r.read()
+                    return r.status, (json.loads(raw) if path.startswith("api/") else raw.decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, None
+
+        st, page = call("")
+        check(st == 200 and 'src="editor.js"' in (page or ""), "review page served with the editor")
+        root = url.rsplit("/", 2)[0] + "/"
+        check(call("api/clips", base_url=root)[0] == 404, "request without the token is refused")
+        st, d = call("api/clips")
+        clips = (d or {}).get("clips") or []
+        check(st == 200 and len(clips) == len(before), f"api/clips lists {len(clips)} clips")
+        if not clips:
+            return
+        i = next((k for k, c in enumerate(clips) if not c["segments"]), 0)
+        new_end = round(clips[i]["end"] - 5, 2)
+        st, r = call(f"api/moment/{i}", {"end": new_end, "approved": True})
+        check(st == 200 and "times" in (r or {}).get("changed", []), "moment edit saved")
+        check((folder / "moments.prev.json").exists() and (folder / "edits.jsonl").exists(),
+              "moments.prev.json + edits.jsonl written")
+        st, _ = call("api/render", {})
+        check(st == 202, "re-render started")
+        status = {}
+        for _ in range(600):
+            st, status = call("api/status")
+            if status and not status.get("running"):
+                break
+            time.sleep(0.5)
+        check(bool(status) and status.get("done") and not status.get("error"), f"re-render finished ({status})")
+        after = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+        d1 = float(probe(folder / after[i]["file"])["format"]["duration"])
+        check(d1 < before[i]["duration"] - 3 and abs(d1 - after[i]["duration"]) <= 0.15,
+              f"edited clip is shorter: {before[i]['duration']:.2f}s -> {d1:.2f}s (clips.json {after[i]['duration']})")
+        check(after[i].get("approved") is True and after[i].get("keep_times") is True,
+              "approval and exact times carried into clips.json")
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        check(text.count("Rendering ") == 1 and text.count("same settings (cached)") == len(after) - 1,
+              "only the edited clip was rendered again; the others came from the cache")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 def main() -> int:
@@ -430,6 +509,8 @@ def main() -> int:
         check(all(any(abs(st - w["start"]) <= 0.06 for st in starts) for w in late),
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
+
+    review_step(base, folder)
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

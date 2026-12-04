@@ -154,6 +154,15 @@ variation:
   zoom_max: 1.04            # random zoom between 1.00 and this
 
 # ---------------------------------------------------------------------
+# Review editor ("clipper_cli.py review <folder>")
+# ---------------------------------------------------------------------
+# A small web server on your own computer only (127.0.0.1) that lets you
+# adjust, approve/reject and re-render clips in the browser.
+review:
+  port: 0               # 0 = any free port; set a number for a fixed link
+  open_browser: true    # open the page automatically
+
+# ---------------------------------------------------------------------
 # Video encoding
 # ---------------------------------------------------------------------
 video:

@@ -220,6 +220,12 @@ def cmd_transcript(a) -> int:
     return 0
 
 
+# Command-line settings that change a render. Saved in render_args.json so the review page
+# re-renders with the same settings (and unchanged clips stay cached).
+RENDER_ARG_KEYS = ("performance", "model", "language", "reframe", "facecam_box", "gameplay_box",
+                   "min_seconds", "max_seconds", "no_variation", "campaign")
+
+
 def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[str] | None = None) -> dict:
     from .outputs import write_outputs
     from .render import render_clips
@@ -243,6 +249,7 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
             when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (m.get("segments") or [[m["start"], m["end"]]]))
             print(f"{when} ({m['duration']:.0f}s) {m['score']} {m['title']}")
         return {"clips": clean}
+    write_json(f / "render_args.json", {k: getattr(a, k) for k in RENDER_ARG_KEYS if getattr(a, k, None)})
     if getattr(a, "force", False):
         for old in (f / "clips").glob("*.mp4"):
             old.unlink()
@@ -322,6 +329,14 @@ def cmd_run(a) -> int:
                 raise
             print(f"FAILED: {src}\n{e}", flush=True)
     return 0 if ok else 1
+
+
+def cmd_review(a) -> int:
+    from .review import serve
+    f = _folder(a.folder)
+    log.set_folder(f)
+    serve(f, port=a.port, open_browser=not a.no_open)
+    return 0
 
 
 def cmd_bench(a) -> int:
@@ -458,6 +473,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
     common(p)
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("review", help="open the review page as an editor: adjust clips and re-render")
+    p.add_argument("folder")
+    p.add_argument("--port", type=int, help="port on 127.0.0.1 (default: review.port, 0 = any free port)")
+    p.add_argument("--no-open", action="store_true", help="don't open the browser, just print the link")
+    p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("bench", help="score moment selection against hand-picked moments (bench/cases)")
     p.add_argument("--cases", help="folder of benchmark cases (default bench/cases)")
