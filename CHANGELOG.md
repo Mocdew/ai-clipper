@@ -5,6 +5,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Judge + critic selection. Standalone LLM modes (`--ai groq|gemini|openai`) now score the
+  candidate shortlist with a rubric (hook, standalone, payoff, emotion, brief fit; weighted
+  total), break close scores with pairwise comparisons asked in both orders (a win counts only
+  when both orders agree), and run a critic that keeps, fixes or replaces each pick (up to 2
+  rounds). Results go to `judged.json`. `ai.selection` / `--selection oneshot` keeps the old
+  one-request mode. The skill's step 2 follows the same three phases, and
+  `candidates --rules` prints the rubric and critic questions. `bench` records the selection
+  style.
 - New `candidates` command for long videos: a shortlist of ~30 strong, distinct clip windows
   (`--k`), each printed with its score, the signals that fired, and 15 s of context before
   and 10 s after (`--context`, `--after`); saved to `candidates.json`. Near-duplicates are
