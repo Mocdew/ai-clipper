@@ -112,7 +112,8 @@ class _Progress:
         pass
 
 
-def _transcribe_mlx(samples, model_name: str, lang, offset: float) -> tuple[list[dict], str]:
+def _transcribe_mlx(samples, model_name: str, lang, offset: float,
+                    prompt: str | None = None) -> tuple[list[dict], str]:
     import sys
     import mlx_whisper
     # The package re-exports the transcribe() function under the submodule's name, so
@@ -122,14 +123,22 @@ def _transcribe_mlx(samples, model_name: str, lang, offset: float) -> tuple[list
     repo = MLX_REPOS.get(model_name) or (model_name if "/" in model_name
                                          else f"mlx-community/whisper-{model_name}-mlx")
     log(f"Loading Whisper '{model_name}' on {device_label('mlx')}. First run downloads the model...")
-    orig = mt.tqdm
+    orig, orig_opts = mt.tqdm, mt.DecodingOptions
     mt.tqdm = types.SimpleNamespace(tqdm=_Progress)
+    if prompt:
+        # With condition_on_previous_text off, initial_prompt only reaches the first 30 s
+        # window. Give the glossary hint to every window whose prompt is empty instead.
+        def _with_hint(*args, **kw):
+            if not kw.get("prompt"):
+                kw["prompt"] = prompt
+            return orig_opts(*args, **kw)
+        mt.DecodingOptions = _with_hint
     try:
         res = mlx_whisper.transcribe(samples, path_or_hf_repo=repo, language=lang, verbose=None,
                                      word_timestamps=True, condition_on_previous_text=False,
-                                     hallucination_silence_threshold=2.0)
+                                     hallucination_silence_threshold=2.0, initial_prompt=prompt)
     finally:
-        mt.tqdm = orig
+        mt.tqdm, mt.DecodingOptions = orig, orig_opts
     segments_out = []
     for seg in res.get("segments") or []:
         words = [{"start": round(float(w["start"]) + offset, 3), "end": round(float(w["end"]) + offset, 3),
@@ -144,7 +153,8 @@ def _transcribe_mlx(samples, model_name: str, lang, offset: float) -> tuple[list
 
 
 def _transcribe_fw(samples, model_name: str, device: str, compute: str, lang, offset: float,
-                   duration: float, beam: int = 5, threads: int | None = None) -> tuple[list[dict], str]:
+                   duration: float, beam: int = 5, threads: int | None = None,
+                   prompt: str | None = None) -> tuple[list[dict], str]:
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -167,7 +177,9 @@ def _transcribe_fw(samples, model_name: str, device: str, compute: str, lang, of
     segments_out = []
     segments, info = model.transcribe(samples, language=lang, word_timestamps=True,
                                       vad_filter=True, vad_parameters={"min_silence_duration_ms": 500},
-                                      beam_size=beam, condition_on_previous_text=False)
+                                      beam_size=beam, condition_on_previous_text=False,
+                                      # hotwords reach every 30 s window (initial_prompt only the first).
+                                      hotwords=prompt or None)
     total = info.duration or duration or 1
     last_pct = -5.0
     for seg in segments:
@@ -185,11 +197,13 @@ def _transcribe_fw(samples, model_name: str, device: str, compute: str, lang, of
     return segments_out, info.language
 
 
-def cache_mismatch(cached: dict | None, offset: float, model_name: str, lang: str | None) -> str | None:
+def cache_mismatch(cached: dict | None, offset: float, model_name: str, lang: str | None,
+                   prompt: str | None = None) -> str | None:
     """Why a cached transcript can't be reused (None = reuse it).
 
     A language of None means auto-detect, so any cached language is fine. A requested
-    language matches the language stored in the cache (forced or detected).
+    language matches the language stored in the cache (forced or detected). prompt is the
+    glossary hint (glossary.whisper_prompt); transcripts from before it count as none.
     """
     if not cached or cached.get("segments") is None:
         return "no transcript yet"
@@ -199,6 +213,8 @@ def cache_mismatch(cached: dict | None, offset: float, model_name: str, lang: st
         return f"made with model '{cached.get('model')}' but '{model_name}' was requested"
     if lang and str(cached.get("language") or "").lower() != lang.lower():
         return f"in language '{cached.get('language')}' but '{lang}' was requested"
+    if (cached.get("prompt") or None) != (prompt or None):
+        return "made with a different glossary (names to spell right)"
     return None
 
 
@@ -207,8 +223,10 @@ def transcribe(wav: Path, folder: Path, cfg: dict, offset: float, duration: floa
     out = folder / "transcript.json"
     model_name = cfg.get("whisper_model") or "small"
     lang = cfg.get("language") or None
+    from .glossary import whisper_prompt
+    prompt = whisper_prompt(cfg)
     cached = read_json(out)
-    why = cache_mismatch(cached, offset, model_name, lang)
+    why = cache_mismatch(cached, offset, model_name, lang, prompt)
     if not force and why is None:
         log(f"Transcript already exists (cached, model {cached.get('model')})")
         return cached
@@ -225,7 +243,7 @@ def transcribe(wav: Path, folder: Path, cfg: dict, offset: float, duration: floa
         segments_out = None
         if device == "mlx":
             try:
-                segments_out, language = _transcribe_mlx(samples, model_name, lang, offset)
+                segments_out, language = _transcribe_mlx(samples, model_name, lang, offset, prompt)
             except (MemoryError, ClipperError):
                 raise
             except Exception as e:
@@ -235,7 +253,8 @@ def transcribe(wav: Path, folder: Path, cfg: dict, offset: float, duration: floa
             from .perf import whisper_threads
             beam = max(1, int(cfg.get("whisper_beam_size") or 5))
             segments_out, language = _transcribe_fw(samples, model_name, device, compute, lang, offset,
-                                                    duration, beam=beam, threads=whisper_threads(cfg))
+                                                    duration, beam=beam, threads=whisper_threads(cfg),
+                                                    prompt=prompt)
     except (MemoryError, RuntimeError) as e:
         msg = str(e).lower()
         if isinstance(e, MemoryError) or "out of memory" in msg or "alloc" in msg:
@@ -245,6 +264,8 @@ def transcribe(wav: Path, folder: Path, cfg: dict, offset: float, duration: floa
     log.progress("transcribe", 100, f"done in {int(time.time() - t0)}s")
     data = {"model": model_name, "backend": device, "language": language, "offset": offset,
             "duration": duration, "segments": segments_out}
+    if prompt:
+        data["prompt"] = prompt
     write_json(out, data)
     log(f"Transcript: {len(segments_out)} segments, language '{language}' "
         f"({device_label(device)}, {int(time.time() - t0)}s)")

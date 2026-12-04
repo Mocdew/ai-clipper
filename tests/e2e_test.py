@@ -431,6 +431,38 @@ def main() -> int:
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
 
+    print("\n[16] glossary: names spelled right in the captions")
+    tr_g = json.loads((folder / "transcript.json").read_text(encoding="utf-8"))
+    seg = next(s_ for s_ in tr_g["segments"] if 100 <= s_["start"] < 124 and len(s_["words"]) > 6)
+    for k, w_ in zip(range(3, 7), ["mister", "beast", "clip", "smith,"]):
+        seg["words"][k]["word"] = w_
+    (folder / "transcript.json").write_text(json.dumps(tr_g), encoding="utf-8")
+    (base / "campaigns" / "brand.yaml").write_text(
+        "name: brand\nglossary: [Clipsmith]\nreplace:\n  mister beast: MrBeast\n", encoding="utf-8")
+    mp4 = folder / "moments_glossary.json"
+    mp4.write_text(json.dumps([{"start": seg["start"], "end": seg["start"] + 21.0, "title": "Glossary clip",
+                                "score": 9, "captions": ["a", "b", "c"]}]), encoding="utf-8")
+
+    def glossary_ass() -> str:
+        c = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"][0]
+        return (folder / "work" / (Path(c["file"]).stem + ".ass")).read_text(encoding="utf-8")
+
+    run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
+    ass = glossary_ass()
+    check("MISTER" in ass and "CLIPSMITH" not in ass, "without a glossary the captions show what Whisper wrote")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "brand"], base)
+    ass = glossary_ass()
+    check("MRBEAST" in ass and "CLIPSMITH," in ass and "MISTER" not in ass and "SMITH," not in ass.replace("CLIPSMITH,", ""),
+          "campaign glossary + replace fix the names in the .ass captions")
+    check("settings changed" in p.stdout and "Glossary: fixed 2" in p.stdout,
+          "a new glossary re-renders the clip (the .ass text is in the render fingerprint)")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "brand"], base)
+    check("(cached)" in p.stdout, "same glossary -> cached clip")
+    check("mister" in (folder / "transcript.json").read_text(encoding="utf-8"),
+          "transcript.json is untouched (fixes apply at read time)")
+    p = run(["transcript", str(folder), "--campaign", "brand"], base)
+    check("MrBeast" in p.stdout and "# SPELL EXACTLY: Clipsmith" in p.stdout, "transcript command shows the fixed names")
+
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     for f in failures:

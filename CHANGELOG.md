@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Brand-name glossary for captions: `glossary:` (names to spell exactly) and `replace:`
+  (known mistakes -> right text) in `clipper.yaml` or a campaign file (a campaign's names add
+  to the ones in `clipper.yaml`). Words are fixed when the transcript is read (case-, space-
+  and punctuation-insensitive, fuzzy within 1-2 letters for names of 6+ letters, never on
+  everyday words, joined words like "mister beast" -> "MrBeast"), before filler cuts and
+  captions, so no re-transcription is needed; the original stays in the word's `orig`.
+  `prepare` also gives the names to Whisper as a hint (hotwords on faster-whisper, every
+  window on mlx-whisper), and the transcript cache checks it. The `transcript` header shows
+  `# SPELL EXACTLY:` and `/ai-clipper:campaign` asks for the names.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

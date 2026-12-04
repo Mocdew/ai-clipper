@@ -60,6 +60,12 @@ def _folder(path: str) -> Path:
     return f
 
 
+def _transcript(f: Path, cfg: dict, quiet: bool = False) -> dict | None:
+    """transcript.json with the glossary fixes applied (names spelled right)."""
+    from .glossary import apply_glossary
+    return apply_glossary(read_json(f / "transcript.json"), cfg, quiet=quiet)
+
+
 def _estimate_text(duration: float, cfg: dict) -> str:
     from .perf import profile_text
     from .transcribe import device_label, estimate_seconds
@@ -178,7 +184,7 @@ def cmd_transcript(a) -> int:
     from .select import MARKS_LEGEND, SELECTION_RULES, chunk_lines, format_line, transcript_lines
     f = _folder(a.folder)
     cfg = _cfg(a, f)
-    trans = read_json(f / "transcript.json")
+    trans = _transcript(f, cfg, quiet=True)
     loud = read_json(f / "loudness.json", {"peaks": []})
     meta = read_json(f / "meta.json", {})
     if not trans:
@@ -208,6 +214,10 @@ def cmd_transcript(a) -> int:
             print("# BRIEF: " + " ".join(str(camp["brief"]).split()))
         if camp.get("banned_words"):
             print("# BANNED WORDS: " + ", ".join(camp["banned_words"]))
+        from .glossary import glossary_cfg
+        names = glossary_cfg(cfg)[0]
+        if names:
+            print("# SPELL EXACTLY: " + ", ".join(names))
         if a.rules:
             print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
                 min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
@@ -226,7 +236,7 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     from .select import snap_moments
     from .transcribe import all_words
     meta = read_json(f / "meta.json")
-    trans = read_json(f / "transcript.json")
+    trans = _transcript(f, cfg)
     if not trans:
         raise ClipperError("No transcript.json in the folder. Run prepare first.")
     words = all_words(trans)
@@ -289,7 +299,7 @@ def cmd_select(a) -> int:
     cfg = _cfg(a, f)
     n = a.clips or int(cfg.get("clips_per_video", 5))
     mode = a.ai or (cfg.get("ai") or {}).get("provider") or "heuristic"
-    trans = read_json(f / "transcript.json")
+    trans = _transcript(f, cfg)
     loud = read_json(f / "loudness.json", {"peaks": []})
     moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"))
     out = f / "moments.json"
@@ -309,7 +319,7 @@ def cmd_run(a) -> int:
         try:
             out = Path(a.out).expanduser() if (a.out and len(srcs) == 1) else None
             f = prepare_one(src, a, cfg, out)
-            trans = read_json(f / "transcript.json")
+            trans = _transcript(f, cfg, quiet=True)
             loud = read_json(f / "loudness.json", {"peaks": []})
             moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode,
                                    signals=read_json(f / "signals.json"))

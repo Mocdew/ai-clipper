@@ -14,7 +14,7 @@ DEFAULT_CONFIG = PLUGIN_ROOT / "config.default.yaml"
 
 # Campaign-file keys that override top-level settings.
 CAMPAIGN_TOP_LEVEL = {"min_seconds", "max_seconds", "reframe", "clips_per_video", "niche",
-                      "language", "split", "captions", "variation", "schedule"}
+                      "language", "split", "captions", "variation", "schedule", "replace"}
 CAMPAIGN_FIELDS = {"name", "brief", "required_mentions", "required_hashtags", "extra_hashtags",
                    "banned_words", "notes"}
 
@@ -56,11 +56,20 @@ def find_campaign(name: str, cwd: Path | None = None) -> Path | None:
     return None
 
 
+def _as_list(val) -> list:
+    if isinstance(val, str):
+        return [x.strip() for x in val.split(",") if x.strip()]
+    return list(val or [])
+
+
 def apply_campaign(cfg: dict, campaign: dict) -> dict:
     top = {k: v for k, v in campaign.items() if k in CAMPAIGN_TOP_LEVEL and v not in (None, "")}
     camp = {k: v for k, v in campaign.items() if k in CAMPAIGN_FIELDS}
     nested = campaign.get("campaign") if isinstance(campaign.get("campaign"), dict) else {}
     cfg = deep_merge(cfg, top)
+    if campaign.get("glossary"):
+        # A campaign's names add to the ones in clipper.yaml instead of replacing them.
+        cfg["glossary"] = _as_list(cfg.get("glossary")) + _as_list(campaign["glossary"])
     cfg["campaign"] = deep_merge(cfg.get("campaign") or {}, {**nested, **camp})
     for key in ("required_mentions", "required_hashtags", "extra_hashtags", "banned_words"):
         val = cfg["campaign"].get(key) or []
