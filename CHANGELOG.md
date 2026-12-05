@@ -5,6 +5,18 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Post-render self-check. After rendering, every clip is checked for black or frozen
+  picture, long silence, loudness, clipping, picture/sound length, the expected length and
+  size (joined, tightened, cold-open and loop clips included), captions (first caption within
+  0.5 s, at most 2 lines on screen, inside the clip, `.srt` in step with the burned captions,
+  restarting after a cold open), the face cut off by the crop in face mode, banned words and
+  the new `campaign.required_terms`. Problems print with a suggested fix and go to `qa.json`,
+  `clips.json` and `review.html`. New `qa <folder>` command, `--no-qa` flag and `qa:`
+  settings; cached per clip. The skill looks at contact sheets of the finished clips
+  (`frames --clip`) before reporting.
+- Clips are loudness-normalised to -16 LUFS (`video.normalize_audio`, on by default).
+- Face mode records how often the face sticks out of the crop (`face_cutoff` in
+  `clips.json`).
 - New `frames` command: contact sheets for the AI to look at. `--ids 3,7` (from
   `candidates.json`), `--at 12:30,45:10-46:00` or `--clip clips/01_x.mp4` saves
   `<folder>/frames/<name>.jpg` with 6 timestamped frames in a 3x2 grid (max 1600 px wide,

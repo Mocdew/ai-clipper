@@ -264,6 +264,29 @@ video:
   crf: 20             # lower = better quality, bigger file (18-23 is good)
   preset: veryfast    # libx264 only: ultrafast/superfast/veryfast/fast/medium (slower = smaller file)
   audio_bitrate: 160k
+  # Make every clip equally loud (-16 LUFS, the level TikTok/Reels/Shorts
+  # play at), so quiet and shouty moments sound alike. Costs almost nothing.
+  normalize_audio: true
+
+# ---------------------------------------------------------------------
+# Self-check after rendering (qa.json; "clipper_cli.py qa <folder>")
+# ---------------------------------------------------------------------
+# Every finished clip is checked before you see it: black or frozen picture,
+# long silence, loudness, sound/picture length, captions (late start, too many
+# lines, out of sync), face cut off by the crop, and campaign words. Problems
+# show in the terminal, clips.json and review.html, each with a suggested fix.
+# Nothing is changed or deleted. Skip it once with --no-qa.
+qa:
+  enabled: true
+  black_seconds: 1.0      # black picture longer than this is flagged
+  freeze_seconds: 1.0     # a frozen picture longer than this is flagged
+  silence_seconds: 1.5    # silence longer than this is flagged
+  silence_db: -45         # quieter than this counts as silence (dB)
+  loudness_target: -16    # LUFS; clips further off than the tolerance are flagged
+  loudness_tolerance: 3
+  face_cutoff_max: 0.2    # face crop: flag when the face sticks out of the frame this share of the clip
+  first_caption_max: 0.5  # seconds before the first caption must appear
+  max_caption_lines: 2    # caption lines allowed on screen at once
 
 # ---------------------------------------------------------------------
 # Signal map (signals.json, made during prepare)
@@ -341,6 +364,7 @@ campaign:
   required_hashtags: []   # e.g. ["#sponsored", "#brandname"]
   extra_hashtags: []      # nice-to-have tags, rotated per post
   banned_words: []        # moments containing these are skipped
+  required_terms: []      # words the captions must show, e.g. ["BrandName"] (checked after rendering)
 
 # ---------------------------------------------------------------------
 # Posting schedule (used for post_queue.csv; nothing is posted for you)

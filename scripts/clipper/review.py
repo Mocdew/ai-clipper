@@ -40,7 +40,7 @@ REJECT_REASONS = {"weak_hook": "Weak hook", "needs_context": "Needs context", "b
 # (so fields other features carry through snap_moments survive a review re-render).
 RENDER_KEYS = {"file", "srt", "width", "height", "reframe", "reframe_note", "duration", "source_seconds",
                "tightened_seconds", "cold_open_seconds", "zoom", "punches", "caption_size", "caption_y", "posts",
-               "required_tags", "text", "banned_hits"}
+               "required_tags", "text", "banned_hits", "face_cutoff", "qa"}
 PREVIEW_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}
 MAX_BODY = 256 * 1024
 MAX_TRANSCRIPT_SPAN = 900.0
