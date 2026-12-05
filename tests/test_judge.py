@@ -226,6 +226,28 @@ class CriticTest(unittest.TestCase):
         self.assertEqual((m["start"], m["end"]), (12.0, 40.0))
 
 
+class OptionalFieldsTest(unittest.TestCase):
+    def test_prompts_follow_the_settings(self):
+        recs = [{"id": 1, "start": 0.0, "end": 30.0, "duration": 30, "text": "x"}]
+        off = select.build_judge_prompt(recs, CFG)
+        self.assertIn('"headline"', off)
+        self.assertNotIn("cold_open", off)
+        on = select.build_judge_prompt(recs, dict(CFG, cold_open="auto", loop_endings="auto"))
+        self.assertIn("cold_open", on)
+        self.assertIn('"loop": true', on)
+        self.assertIn("(6)", select.critic_questions(dict(CFG, cold_open="auto")))
+        self.assertNotIn("(6)", select.critic_questions(CFG))
+
+    def test_fields_carried_and_critic_can_drop_cold_open(self):
+        rec = {"id": 1, "start": 100.0, "end": 140.0, "text": "x"}
+        j = {"total": 7, "headline": "He quit", "cold_open": [120, 124], "loop": "true", "title": "t"}
+        m = select._to_moment(rec, j)
+        self.assertEqual((m["headline"], m["cold_open"], m["loop"]), ("He quit", [120, 124], True))
+        select._apply_fix(m, rec, {"cold_open": None})
+        self.assertNotIn("cold_open", m)
+        self.assertEqual((m["start"], m["end"]), (100.0, 140.0), "no new times: bounds unchanged")
+
+
 class ParseTest(unittest.TestCase):
     def test_generic_objects(self):
         self.assertEqual(select.parse_json_objects('Sure: {"winner": "B", "why": "x",}')[0]["winner"], "B")

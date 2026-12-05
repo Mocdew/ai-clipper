@@ -23,14 +23,29 @@ bug reports, docs fixes, new reframe modes, caption styles, LLM providers, trans
    python3 scripts/setup_env.py
    ```
 
-4. Run the end-to-end test (creates a 3-minute synthetic video and renders it in every mode):
+4. Run the tests with the venv's python. The unit tests take seconds; the end-to-end test
+   creates a 3-minute synthetic video and renders it in every mode:
 
    ```
-   python3 tests/test_caches.py
-   python3 tests/e2e_test.py
+   VPY="$(python3 -c "import sys; sys.path.insert(0,'scripts'); import setup_env; print(setup_env.venv_python())")"
+   "$VPY" tests/run_tests.py
+   "$VPY" tests/e2e_test.py
    ```
 
-   Add `--lite` to test lite mode, `--keep` to look at the output afterwards.
+   `run_tests.py` runs every `tests/test_*.py`, so a new test file is picked up without
+   touching CI. Each file also runs on its own (`"$VPY" tests/test_core_select.py`). Add
+   `--lite` to the e2e test to test lite mode, `--keep` to look at the output afterwards.
+
+   Optional test tools (pytest, coverage, ruff) for contributors only:
+
+   ```
+   "$VPY" -m pip install -r scripts/requirements-dev.txt
+   "$VPY" tests/run_tests.py --coverage    # uses pytest when installed, prints coverage
+   "$VPY" -m ruff check scripts tests      # the same lint CI runs (rules in ruff.toml)
+   ```
+
+   Write new unit tests in `unittest` style with an `if __name__ == "__main__":
+   unittest.main()` block, so they run with or without pytest.
 
 5. Try the plugin from your checkout in Claude Code:
 
@@ -53,6 +68,7 @@ bug reports, docs fixes, new reframe modes, caption styles, LLM providers, trans
 | `scripts/clipper/perf.py` | Hardware detection and lite mode |
 | `skills/`, `commands/` | Claude Code skill and slash commands |
 | `antigravity/` | Antigravity CLI skills |
+| `tests/` | `run_tests.py` (all unit tests), `test_*.py` (unit tests), `e2e_test.py` (real ffmpeg) |
 | `config.default.yaml` | Every setting, commented |
 
 ## Making a change
@@ -61,7 +77,8 @@ bug reports, docs fixes, new reframe modes, caption styles, LLM providers, trans
 2. Create a branch: `git checkout -b fix/short-description`.
 3. Keep the change focused. Match the existing style (plain functions, type hints,
    no new heavy dependencies without discussion).
-4. Run `python3 tests/e2e_test.py` and, if you touched the manifests,
+4. Run `tests/run_tests.py`, `tests/e2e_test.py` and `ruff check scripts tests`, and, if
+   you touched the manifests,
    `claude plugin validate .`.
 5. If you changed behaviour users see, update `README.md` and `CHANGELOG.md`.
 6. Open a pull request using the template.
