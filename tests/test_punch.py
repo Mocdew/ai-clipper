@@ -157,9 +157,9 @@ class FilterTest(unittest.TestCase):
         meta = {"video": "v.mp4", "width": 1920, "height": 1080}
         cfg = {"reframe": "blur", "video": {}}
         base = render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass")
-        self.assertEqual(base, render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass", []))
-        a = render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass", [2.0])
-        b = render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass", [2.5])
+        self.assertEqual(base, render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass", punches=[]))
+        a = render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass", punches=[2.0])
+        b = render.render_fingerprint(meta, [(0, 10)], cfg, 1.0, "ass", punches=[2.5])
         self.assertEqual(len({base, a, b}), 3)
 
 

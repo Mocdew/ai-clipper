@@ -34,6 +34,9 @@ faster-whisper elsewhere), OpenCV finds faces, and ffmpeg renders.
 You get:
 
 - `clips/01_<title>.mp4`, ... at 1080x1920, 30 fps, with word-by-word animated captions
+  (or 1080x1350 / 1080x1080, see [Feed sizes and .srt captions](#feed-sizes-and-srt-captions))
+- `clips/01_<title>.srt`, ...: the same captions as a subtitle file, for the platforms' own
+  caption upload
 - `review.html`: double-click it to watch every clip, see why it was picked, copy captions,
   and tick a pre-posting checklist
 - `post_queue.csv`: file, caption, hashtags, platform and a suggested post time for each post
@@ -196,6 +199,40 @@ Clips get a quick, smooth zoom-in (about 12%) when the speaker gets loud, raises
 voice, says something strong ("never", "insane", a "!") or the room laughs or claps. At most
 one every 4 seconds, never in the first second, and in split mode only the facecam zooms.
 Turn them off with `--zoom-punch off` or `zoom_punch: off` in `clipper.yaml`.
+
+### Cold opens and loop endings (optional)
+
+Two optional tricks, both off by default. Turn them on in `clipper.yaml`:
+
+```yaml
+cold_open: auto      # start some clips with their best line, then cut back to the beginning
+loop_endings: auto   # let some clips end where they flow back into their first line
+```
+
+- **Cold open:** when a clip's best line is more than 5 s in but the clip needs its setup,
+  Claude can add `"cold_open": [start, end]` (2-6 s). The clip opens with that line, cuts
+  back to the start and plays in full, so the line is heard twice (the clip gets 2-6 s longer).
+- **Loop ending:** for a clip marked `"loop": true`, the end moves to a nearby sentence end
+  followed by a pause (preferring endings like a question or "and he said...") and the
+  padding around the clip is trimmed to 0.1 s before / 0.15 s after (faded out), so when the
+  video replays, the last frame cuts cleanly into the first.
+
+### Feed sizes and .srt captions
+
+Clips are 9:16 (1080x1920) by default. For feed posts, ask for *"4:5"* or *"square"*, or
+pass `--aspect 4:5` (1080x1350) or `--aspect 1:1` (1080x1080) to `render`. Face tracking,
+blur, split screen, zoom and caption position all adapt to the shape. To make it your
+default, put it in `clipper.yaml` (keep the quotes):
+
+```yaml
+aspect: "4:5"
+```
+
+Every clip also gets an `.srt` next to it with the same timing as the burned-in captions
+(filler cuts and joined parts included), at most 2 lines of 42 characters. Upload it as the
+platform's own captions. If you'd rather not have captions burned into the video at all,
+say *"no captions on the video"* or pass `--no-burn` (`captions: {burn: false}` in
+`clipper.yaml`); the `.srt` is still written.
 
 ### Finding the facecam box numbers (split mode)
 
@@ -402,6 +439,7 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
+python3 tests/test_cold_open.py    # cold open + loop ending unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

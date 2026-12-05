@@ -17,6 +17,24 @@ All notable changes to this project are documented here. Versions follow
   `"headline"` field or its title. Burned in from the same .ass file as the captions (no
   extra ffmpeg pass), with the same size/position variation. New `headline:` settings (off
   by default) and `--headline on|off`; shown in `review.html` and `clips.json`.
+- Cold open (`cold_open: auto`, off by default): a moment can add `"cold_open": [start, end]`,
+  a 2-6 s line from inside the clip that plays first, then a hard cut to the clip's start
+  (the line is heard twice). Snapped to word boundaries; ignored with a warning when it is
+  outside the clip, in its first 3 s, or can't be 2-6 s. Rendered as one more joined part;
+  captions show the line twice, with a new caption line after the cut.
+- Loop endings (`loop_endings: auto`, off by default): a moment with `"loop": true` ends at the
+  best sentence end within 3 s that is followed by a pause (preferring a question, a colon or
+  "...said"), with 0.1 s padding before the first word and a 0.15 s faded-out tail after the
+  last, so the clip replays seamlessly.
+- The selection rules (`transcript --rules`, the LLM prompt) describe these fields only when
+  the setting is on.
+- Export formats: every clip gets `clips/<name>.srt` (built from the same remapped words as the
+  burned captions, so it stays in sync on tightened and joined clips; 1-2 lines, max 42
+  characters). New `aspect: "9:16" | "4:5" | "1:1"` setting and `--aspect` flag (1080x1920,
+  1080x1350, 1080x1080): face crop, blur, split, zoom and caption layout adapt, and the size is
+  part of the render cache key. New `captions.burn` setting and `--no-burn` flag render without
+  burned-in captions (the .srt is still written). `clips.json` and `review.html` show the size
+  and the .srt path.
 - Analytics import: `analytics import <export>` reads the CSV/XLSX/JSON you export from YouTube
   Studio, TikTok Studio or Meta Business Suite (no logins, scraping or APIs), detects the
   platform from the headers, matches rows to clips by caption/title and date, and stores

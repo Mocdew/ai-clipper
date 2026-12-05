@@ -73,6 +73,13 @@ language:
 # ---------------------------------------------------------------------
 # Vertical framing (1080x1920, 30 fps)
 # ---------------------------------------------------------------------
+# Output shape. Keep the quotes (without them YAML reads 4:5 as a number).
+#   "9:16" = 1080x1920, full-screen TikTok / Reels / Shorts (default)
+#   "4:5"  = 1080x1350, Instagram and Facebook feed posts
+#   "1:1"  = 1080x1080, square feed posts, LinkedIn, X
+# Face, blur and split framing, zoom and caption position all adapt to it.
+aspect: "9:16"
+
 # face  = follow the speaker's face (best for podcasts / interviews)
 # blur  = whole frame in the middle with a blurred copy behind it
 # split = facecam on top, gameplay below (best for streams)
@@ -105,6 +112,9 @@ captions:
   # bold keeps the current defaults; minimal and boxed provide alternative styles.
   preset: bold
   enabled: true
+  # false = don't burn captions into the video. Every clip still gets an .srt
+  # file next to it (clips/<name>.srt) to upload as the platform's own captions.
+  burn: true
   font: Arial
   font_size: 82
   bold: true
@@ -183,6 +193,26 @@ tighten:
 # split mode only the facecam zooms). off = no punch-ins. Lite mode turns
 # this off; set it to auto in clipper.yaml to keep it on a slow computer.
 zoom_punch: auto
+
+# ---------------------------------------------------------------------
+# Cold open and loop endings (both off unless you turn them on)
+# ---------------------------------------------------------------------
+# Cold open: the clip starts with its strongest line (2-6 seconds from
+# later in the clip), hard-cuts back to the beginning and then plays in
+# full, so that line is heard twice. The clip gets 2-6 s longer.
+#   auto = the AI may add one when the best line is more than 5 s in
+#   off  = never (any "cold_open" in moments.json is ignored)
+cold_open: off
+
+# Loop endings: for clips the AI marks with "loop": true, the end moves
+# (at most 3 s) to a sentence end followed by a pause, preferring endings
+# that lead back into the first line (a question, "and he said..."). The
+# usual 0.5 s of padding after the last word becomes 0.15 s (faded out)
+# and the padding before the first word 0.1 s, so when the video replays,
+# the last frame cuts cleanly into the first.
+#   auto = the AI may ask for a loop ending
+#   off  = never (any "loop" in moments.json is ignored)
+loop_endings: off
 
 # ---------------------------------------------------------------------
 # Anti-spam variation

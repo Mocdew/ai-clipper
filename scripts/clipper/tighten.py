@@ -148,8 +148,13 @@ def _enforce_min_keep(keeps, cuts, ws, start, end, min_keep) -> list[tuple[float
 
 
 def plan_keeps(words: list[dict], m: dict, cfg: dict) -> list[list[tuple[float, float]]]:
-    """Keeps for a snapped moment, grouped per segment (one group for a plain clip)."""
+    """Keeps for a snapped moment, grouped per segment (one group for a plain clip).
+
+    A cold open ("cold_open": [start, end], a line from inside the clip) is one more group
+    in front, so that line plays first and then again in its place."""
     spans = m.get("segments") or [[m["start"], m["end"]]]
+    if m.get("cold_open"):
+        spans = [m["cold_open"]] + list(spans)
     return [plan_cuts(words, float(a), float(b), cfg) for a, b in spans]
 
 

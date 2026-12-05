@@ -65,6 +65,11 @@ class HeadlineAssTest(unittest.TestCase):
         self.assertEqual(f[3], "&H00332211")          # text
         self.assertEqual(f[5], "&H00CCBBAA")          # box (outline colour for BorderStyle 3)
         self.assertEqual(int(f[-2]), 192)             # MarginV = 0.1 * 1920
+        square, _ = headline_ass("x", 3, 10, {}, position_y=0.1, play_h=1080)   # 1:1 output
+        self.assertEqual(int(square.strip().split(",")[-2]), 108)
+        ass = build_ass([], 0, 5, {}, play_res=(1080, 1080), headline=headline_ass("Hook", 3, 5, {}, play_h=1080))
+        self.assertIn("PlayResY: 1080", ass)
+        self.assertIn("Style: Headline,", ass)
 
     def test_build_ass_unchanged_without_headline(self):
         # Clips rendered before this feature keep their fingerprint (no re-render).

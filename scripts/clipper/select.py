@@ -42,6 +42,46 @@ are on): a curiosity hook, not a spoiler, no clickbait lies. Defaults to the tit
 To join parts of the video into one clip, add "segments": [[754.2, 770.0], [842.5, 861.0]]
 (up to 3, in time order); start/end are then the first segment's start and the last one's end."""
 
+# Extra rules, shown only when the matching setting is "auto" (cold_open / loop_endings).
+COLD_OPEN_RULE = (
+    "- Cold open (optional): if the best line is more than 5 seconds in and the clip can't simply start "
+    "there, add \"cold_open\": [start, end] (2-6 s around that line, inside the clip). The clip then opens "
+    "with that line, hard-cuts back to the beginning and plays in full, so the line is heard twice.")
+LOOP_RULE = (
+    "- Loop ending (optional): if the clip's last sentence leads naturally back into its first line (a "
+    "question the opening answers, \"and he said...\" before a quote), add \"loop\": true. The end is moved "
+    "to the best sentence end nearby that is followed by a pause, and the tail is trimmed so the clip "
+    "replays seamlessly.")
+
+# Cold open: the repeated line's length, and how far into the clip it must start to be worth it.
+COLD_OPEN_MIN, COLD_OPEN_MAX = 2.0, 6.0
+COLD_OPEN_MIN_OFFSET = 3.0
+# Loop endings: padding before the first word, sound kept after the last word (faded out at
+# render), how far (s) the end may move, and the pause needed after the last word.
+LOOP_PAD_BEFORE = 0.1
+LOOP_TAIL = 0.15
+LOOP_SEARCH = 3.0
+LOOP_MIN_PAUSE = 0.25
+# Endings that lead into whatever comes next: a question, a colon or trailing dots, or a
+# reporting/pointing word ("... and he said." -> the opening quote plays).
+LOOP_LEAD_IN_WORDS = {"said", "says", "asked", "goes", "went", "like", "this", "why", "how", "what"}
+
+
+def feature_mode(cfg: dict, key: str) -> str:
+    """'auto' or 'off' for cold_open / loop_endings (YAML turns a bare off/on into False/True)."""
+    v = str(cfg.get(key) if cfg.get(key) is not None else "off").strip().lower()
+    return "auto" if v in ("auto", "on", "true", "yes", "1") else "off"
+
+
+def selection_rules(cfg: dict) -> str:
+    """SELECTION_RULES for this config, plus the cold-open / loop rules when they are on."""
+    rules = SELECTION_RULES.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"])
+    if feature_mode(cfg, "cold_open") == "auto":
+        rules += COLD_OPEN_RULE + "\n"
+    if feature_mode(cfg, "loop_endings") == "auto":
+        rules += LOOP_RULE + "\n"
+    return rules
+
 # Every weight the no-AI heuristic uses, in one place. A candidate clip's score is the sum of
 # weight x feature. Features marked [signals] come from signals.json and are 0 without it.
 HEURISTIC_WEIGHTS = {
@@ -264,8 +304,106 @@ def _snap_segments(segs, words, lo, hi, max_s, k, warnings) -> list[tuple[int, i
     return out
 
 
+def _truthy(v) -> bool:
+    return v is True or str(v).strip().lower() in ("true", "yes", "1", "on")
+
+
+def _leads_in(word: str) -> bool:
+    """Does a clip ending on this word lead into whatever plays next (the opening line)?"""
+    w = word.strip()
+    return bool(re.search(r"(\?|:|…|\.\.\.)[\"')\]]*$", w)) or re.sub(r"[^\w']", "", w).lower() in LOOP_LEAD_IN_WORDS
+
+
+def loop_end(words: list[dict], si: int, ei: int, lo_t: float, hi_t: float) -> int | None:
+    """Index of the best last word for a clip that loops, or None if there is no clean one.
+
+    Candidates are sentence ends after word si, within LOOP_SEARCH seconds of the current
+    last word ei, ending between lo_t and hi_t, and followed by a pause of at least
+    LOOP_MIN_PAUSE (so the cut lands in silence, not on the next word). Score: the pause
+    (up to 1 s) + 0.5 when the last words lead into the opening line (_leads_in), minus
+    0.15 per second the end moves. Ties keep the earlier end."""
+    cur = words[ei]["end"]
+    best, best_score = None, 0.0
+    for j in range(si, len(words)):
+        t = words[j]["end"]
+        if t > min(hi_t, cur + LOOP_SEARCH) + 1e-6:
+            break
+        if t < max(lo_t, cur - LOOP_SEARCH) - 1e-6 or not _is_sentence_end(words, j):
+            continue
+        pause = words[j + 1]["start"] - t if j + 1 < len(words) else 1.0
+        if pause < LOOP_MIN_PAUSE:
+            continue
+        score = min(pause, 1.0) + (0.5 if _leads_in(words[j]["word"]) else 0.0) - 0.15 * abs(t - cur)
+        if best is None or score > best_score + 1e-9:
+            best, best_score = j, score
+    return best
+
+
+def _snap_cold_open(raw, words: list[dict], spans: list[list[float]], k: int,
+                    warnings: list[str]) -> list[float] | None:
+    """Snap a cold_open [start, end] to word boundaries inside the clip, 2-6 s long.
+    Returns [start, end] in video seconds, or None (with a warning) when it can't be used."""
+    s, e = raw
+    mid = (s + e) / 2
+    pos = next((i for i, (a, b) in enumerate(spans) if a <= mid <= b), None)
+    if pos is None:
+        warnings.append(f"Moment {k + 1}: cold_open {fmt_time(s)}-{fmt_time(e)} isn't inside the clip; ignored.")
+        return None
+    lo, hi = spans[pos]
+    inside = [i for i, w in enumerate(words) if w["start"] >= lo - 0.01 and w["end"] <= hi + 0.01]
+    if not inside:
+        return None
+    first, last = inside[0], inside[-1]
+
+    def bounds(i, j):
+        a, b = _bounds(words, i, j, pad_before=0.1, pad_after=0.25)
+        return max(a, lo), min(b, hi)
+
+    si = min(max(_start_index(words, max(s, lo), search=1.0), first), last)
+    ei = min(max(_end_index(words, min(e, hi), search=1.0), si), last)
+    a, b = bounds(si, ei)
+    if b - a > COLD_OPEN_MAX:
+        fit = [j for j in range(si, ei + 1) if bounds(si, j)[1] - a <= COLD_OPEN_MAX]
+        ends = [j for j in fit if _is_sentence_end(words, j) and bounds(si, j)[1] - a >= COLD_OPEN_MIN]
+        ei = ends[-1] if ends else (fit[-1] if fit else si)
+        a, b = bounds(si, ei)
+    while b - a < COLD_OPEN_MIN and ei < last and bounds(si, ei + 1)[1] - a <= COLD_OPEN_MAX:
+        ei += 1
+        a, b = bounds(si, ei)
+    if not COLD_OPEN_MIN - 0.01 <= b - a <= COLD_OPEN_MAX + 0.01:
+        warnings.append(f"Moment {k + 1}: cold_open must be {COLD_OPEN_MIN:.0f}-{COLD_OPEN_MAX:.0f}s of speech "
+                        f"inside the clip (got {b - a:.1f}s); ignored.")
+        return None
+    offset = sum(y - x for x, y in spans[:pos]) + a - lo
+    if offset < COLD_OPEN_MIN_OFFSET:
+        warnings.append(f"Moment {k + 1}: cold_open starts {offset:.1f}s into the clip, which already opens "
+                        "with that line; ignored.")
+        return None
+    return [round(a, 2), round(b, 2)]
+
+
+def _add_cold_open(m: dict, rec: dict, words: list[dict], cold_on: bool, ignored: dict, k: int,
+                   warnings: list[str]) -> None:
+    """Validate m's cold_open against the snapped clip and store it in rec (its length is
+    added to the duration: the line plays twice)."""
+    raw = m.get("cold_open")
+    if not raw:
+        return
+    span = _parse_segments([raw]) if isinstance(raw, (list, tuple, dict)) else None
+    if not span:
+        warnings.append(f"Moment {k + 1}: cold_open should be [start, end]; ignored.")
+        return
+    if not cold_on:
+        ignored["cold_open"] += 1
+        return
+    co = _snap_cold_open(span[0], words, moment_spans(rec), k, warnings)
+    if co:
+        rec["cold_open"] = co
+        rec["duration"] = round(rec["duration"] + co[1] - co[0], 2)
+
+
 def _moment_record(m: dict, a: float, b: float, duration: float, text: str, banned: list[str],
-                   warnings: list[str], segments: list | None = None) -> dict:
+                   warnings: list[str], segments: list | None = None, loop: bool = False) -> dict:
     hits = [bw for bw in banned if re.search(r"\b" + re.escape(bw) + r"\b", text.lower())]
     caps = [str(c).strip() for c in (m.get("captions") or []) if str(c).strip()]
     title = str(m.get("title") or text[:60]).strip()
@@ -283,6 +421,8 @@ def _moment_record(m: dict, a: float, b: float, duration: float, text: str, bann
     headline = " ".join(str(m.get("headline") or "").split())
     if headline:
         rec["headline"] = headline
+    if loop:
+        rec["loop"] = True
     if hits:
         warnings.append(f"'{title}' contains banned word(s): {', '.join(hits)}.")
     return rec
@@ -297,8 +437,16 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
     min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
     banned = [b.lower() for b in (cfg.get("campaign") or {}).get("banned_words") or [] if b]
     lo, hi = (window or [words[0]["start"], words[-1]["end"]])
+    cold_on = feature_mode(cfg, "cold_open") == "auto"
+    loops_on = feature_mode(cfg, "loop_endings") == "auto"
+    ignored = {"cold_open": 0, "loop": 0}
     cleaned = []
     for k, m in enumerate(moments):
+        want_loop = _truthy(m.get("loop"))
+        if want_loop and not loops_on:
+            ignored["loop"] += 1
+            want_loop = False
+        loop = False
         try:
             s, e = parse_time(m.get("start")), parse_time(m.get("end"))
         except (TypeError, ValueError):
@@ -317,6 +465,19 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
                 parts = None
             elif not parts:
                 warnings.append(f"Moment {k + 1} has no usable segments; using its start/end instead.")
+        if parts and want_loop:
+            si_l, ei_l, a_l, _ = parts[-1]
+            room = max_s - sum(b - a for _, _, a, b in parts[:-1])
+            j = loop_end(words, si_l, ei_l, min(a_l + MIN_SEGMENT_SECONDS, words[ei_l]["end"]),
+                         a_l + room - LOOP_TAIL)
+            if j is None:
+                warnings.append(f"Moment {k + 1}: no clean loop point near the end (a sentence end followed "
+                                "by a pause); kept a normal ending.")
+            else:
+                parts[-1] = (si_l, j, a_l, _bounds(words, si_l, j, pad_after=LOOP_TAIL)[1])
+                s0 = parts[0]
+                parts[0] = (s0[0], s0[1], _bounds(words, s0[0], s0[1], pad_before=LOOP_PAD_BEFORE)[0], s0[3])
+                loop = True
         if parts:
             total = sum(b - a for _, _, a, b in parts)
             if total < min_s:
@@ -324,7 +485,9 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
                                 f"(min {min_s:.0f}s); kept anyway.")
             text = " … ".join(" ".join(w["word"] for w in words[si:ei + 1]) for si, ei, _, _ in parts)
             cleaned.append(_moment_record(m, parts[0][2], parts[-1][3], total, text, banned, warnings,
-                                          segments=[[round(a, 2), round(b, 2)] for _, _, a, b in parts]))
+                                          segments=[[round(a, 2), round(b, 2)] for _, _, a, b in parts],
+                                          loop=loop))
+            _add_cold_open(m, cleaned[-1], words, cold_on, ignored, k, warnings)
             continue
         s, e = max(s, lo), min(e, hi)
         if e - s < 2:
@@ -351,8 +514,24 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             a, b = _bounds(words, si, ei)
             if b - a < min_s:
                 warnings.append(f"Moment {k + 1} ({fmt_time(a)}) is only {b - a:.0f}s (min {min_s:.0f}s); kept anyway.")
+        if want_loop:
+            a0 = _bounds(words, si, ei, pad_before=LOOP_PAD_BEFORE)[0]
+            j = loop_end(words, si, ei, min(a0 + min_s - LOOP_TAIL, words[ei]["end"]), a0 + max_s - LOOP_TAIL)
+            if j is None:
+                warnings.append(f"Moment {k + 1} ({fmt_time(a)}): no clean loop point near the end (a sentence "
+                                "end followed by a pause); kept a normal ending.")
+            else:
+                ei, loop = j, True
+                a, b = _bounds(words, si, ei, pad_before=LOOP_PAD_BEFORE, pad_after=LOOP_TAIL)
         text = " ".join(w["word"] for w in words[si:ei + 1])
-        cleaned.append(_moment_record(m, a, b, b - a, text, banned, warnings))
+        cleaned.append(_moment_record(m, a, b, b - a, text, banned, warnings, loop=loop))
+        _add_cold_open(m, cleaned[-1], words, cold_on, ignored, k, warnings)
+    if ignored["cold_open"]:
+        warnings.append(f"{ignored['cold_open']} moment(s) have a cold_open but cold_open is off in the "
+                        "settings; ignored (set cold_open: auto to use them).")
+    if ignored["loop"]:
+        warnings.append(f"{ignored['loop']} moment(s) ask for a loop ending but loop_endings is off in the "
+                        "settings; ignored (set loop_endings: auto to use them).")
     cleaned.sort(key=lambda x: -x["score"])
     chosen: list[dict] = []
     for m in cleaned:
@@ -597,6 +776,11 @@ def parse_llm_json(text: str) -> list[dict]:
             mo["segments"] = [list(x) for x in segs]
         if item.get("headline"):
             mo["headline"] = str(item["headline"])
+        co = _parse_segments([item["cold_open"]]) if isinstance(item.get("cold_open"), (list, tuple, dict)) else None
+        if co:
+            mo["cold_open"] = list(co[0])
+        if _truthy(item.get("loop")):
+            mo["loop"] = True
         out.append(mo)
     if not out:
         raise ValueError("JSON had no usable moments")
@@ -607,7 +791,7 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
     camp = cfg.get("campaign") or {}
     parts = [f"You are an expert short-form video editor picking the {n} best viral clips from a "
              f"{cfg.get('niche') or 'video'} transcript for TikTok, Reels and Shorts.",
-             SELECTION_RULES.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"])]
+             selection_rules(cfg)]
     if camp.get("brief"):
         parts.append("CAMPAIGN BRIEF (follow it):\n" + str(camp["brief"]).strip())
     if camp.get("banned_words"):
