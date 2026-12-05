@@ -12,6 +12,17 @@ from .util import fmt_time
 
 PLATFORM_TAGS = {"youtube": ["#shorts"], "tiktok": [], "instagram": ["#reels"]}
 
+# Spreadsheet apps (Excel, LibreOffice, Google Sheets) treat a cell starting with one of
+# these as a formula: "@acmepod #acme" shows #NAME? and "=..." gets evaluated.
+_FORMULA_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: object) -> object:
+    """Prefix formula-looking text with ' so spreadsheets show it as plain text."""
+    if isinstance(value, str) and value.startswith(_FORMULA_CHARS):
+        return "'" + value
+    return value
+
 
 def _norm_tag(t: str, prefix: str) -> str:
     t = str(t).strip()
@@ -71,7 +82,7 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
         w = csv.DictWriter(f, fieldnames=["file", "title", "caption", "mentions_hashtags", "platform",
                                           "suggested_post_time"])
         w.writeheader()
-        w.writerows(rows)
+        w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in rows)
 
     lines = [f"Clipsmith captions - {meta.get('title', '')}", "=" * 60, ""]
     for c in clips:
