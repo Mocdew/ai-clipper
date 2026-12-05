@@ -213,6 +213,16 @@ once into the data folder and checked against a fixed checksum; if it can't be u
 read from the transcript as before. Turn signals on or off one by one under `signals:` in
 `clipper.yaml`.
 
+## Who is speaking
+
+Clipsmith also tells the voices apart while preparing (`speakers.json`), so the transcript
+reads `S1: ...` / `S2: ...` when the speaker changes and rapid back-and-forth is marked
+`⇄ BACK-AND-FORTH`. It uses the [WeSpeaker ResNet34](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34)
+voice model (Apache-2.0, 27 MB, downloaded once and checksum-checked) on ONNX Runtime, which
+is already installed with Whisper: no extra install, account or token. It takes about 2 minutes
+per hour of speech on a recent laptop and is off in lite mode. Set `diarization: off` to skip
+it, or `speakers: 2` (any number) if it mixes people up.
+
 ## Weak or older computers (lite mode)
 
 Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
@@ -225,6 +235,7 @@ switches to **lite** mode automatically:
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)
+- No speaker labels (`diarization: on` turns them back on)
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips
 are a little softer (cropped from 720p). `probe` and `check` say which mode is active. To
@@ -324,6 +335,7 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
+python3 tests/test_diarize.py      # speaker diarization unit tests (clustering, turns, merge)
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

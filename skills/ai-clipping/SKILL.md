@@ -78,7 +78,8 @@ explaining each step in plain language, then come back here.
    For a batch `.txt`, run `CLI prepare "links.txt"` without `--out`; it prints one
    `OUTPUT_FOLDER:` line per video and `BATCH_READY: [...]` at the end.
 3. While it runs, check progress with `CLI status "<folder>"` about once a minute and tell
-   the user the stage and percentage (download -> transcribe -> done). Don't spam.
+   the user the stage and percentage (download -> transcribe -> speakers -> signals -> done).
+   Don't spam.
 4. It's finished when the output shows `READY: <folder>`. If it shows `ERROR:`, explain the
    message in plain words and the fix it suggests (usually updating yt-dlp, installing deno
    for YouTube, or a smaller model when out of memory).
@@ -92,7 +93,11 @@ Add `--force` only to redo everything.
    count, clip length limits, campaign brief and banned words), the selection rules, and
    chunk 1..N of `[mm:ss] text` lines. Marks: `🔊 LOUD` loudness peak, `😂 LAUGH` laughter,
    `👏 APPLAUSE` applause or cheering, `⚡ FAST` unusually fast talking, `↑ PITCH` a raised
-   voice, `✂ CUT` a camera/scene cut. They are clues, not verdicts: the words still decide.
+   voice, `✂ CUT` a camera/scene cut, `⇄ BACK-AND-FORTH` rapid speaker changes. They are
+   clues, not verdicts: the words still decide. When the voices could be told apart, a line
+   starts with `S1:` / `S2:` whenever the speaker changes (labels come from the voice and can
+   be wrong now and then; S1 is whoever speaks first). Use them to keep a question and its
+   answer together, and to spot arguments and exchanges.
    If the output is too long to read at once, print chunks one by one with `--chunk 1`,
    `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
 2. Choose the best N moments following these rules:

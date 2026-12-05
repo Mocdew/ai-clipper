@@ -132,9 +132,12 @@ def prepare_one(src: str, a, cfg: dict, out: Path | None) -> Path:
     log.progress("loudness", 0)
     loud = compute_loudness(wav, out, offset, force=a.force)
     trans = transcribe(wav, out, cfg, offset, meta["window"][1] - meta["window"][0], force=a.force)
+    from .diarize import build_speakers
     from .signals import build_signals
     from .transcribe import all_words
-    build_signals(out, meta, cfg, all_words(trans), loud, wav, force=a.force)
+    words = all_words(trans)
+    spk = build_speakers(out, meta, cfg, words, wav, force=a.force)
+    build_signals(out, meta, cfg, words, loud, wav, force=a.force, turns=(spk or {}).get("turns"))
     n_words = sum(len(s.get("words", [])) for s in trans["segments"])
     log.progress("done", 100, f"prepared in {int(time.time() - t0)}s")
     log(f"Prepared: {n_words} words, {len(loud['peaks'])} loud seconds. Folder: {out}")
@@ -175,10 +178,11 @@ def cmd_status(a) -> int:
 
 
 def cmd_transcript(a) -> int:
+    from .diarize import load_transcript
     from .select import MARKS_LEGEND, SELECTION_RULES, chunk_lines, format_line, transcript_lines
     f = _folder(a.folder)
     cfg = _cfg(a, f)
-    trans = read_json(f / "transcript.json")
+    trans = load_transcript(f)
     loud = read_json(f / "loudness.json", {"peaks": []})
     meta = read_json(f / "meta.json", {})
     if not trans:
@@ -212,11 +216,15 @@ def cmd_transcript(a) -> int:
             print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
                 min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
         print("# Times are seconds in the video as [mm:ss] / [h:mm:ss]. " + MARKS_LEGEND + ".")
+        speakers = sorted({ln["speaker"] for ln in lines if ln.get("speaker")}, key=lambda s: int(s[1:]))
+        if speakers:
+            print(f"# Speakers (told apart by voice, may be imperfect): {', '.join(speakers)}. "
+                  "A line starts with 'S2:' when the speaker changes.")
     for i in idx:
         ch = chunks[i]
         print(f"\n=== CHUNK {i + 1}/{len(chunks)}  [{fmt_time(ch[0]['start'], hours)} - {fmt_time(ch[-1]['end'], hours)}] ===")
-        for ln in ch:
-            print(format_line(ln, hours))
+        for j, ln in enumerate(ch):
+            print(format_line(ln, hours, show_speaker=j == 0))
     return 0
 
 
@@ -224,9 +232,10 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     from .outputs import write_outputs
     from .render import render_clips
     from .select import snap_moments
+    from .diarize import load_transcript
     from .transcribe import all_words
     meta = read_json(f / "meta.json")
-    trans = read_json(f / "transcript.json")
+    trans = load_transcript(f)
     if not trans:
         raise ClipperError("No transcript.json in the folder. Run prepare first.")
     words = all_words(trans)
@@ -289,7 +298,8 @@ def cmd_select(a) -> int:
     cfg = _cfg(a, f)
     n = a.clips or int(cfg.get("clips_per_video", 5))
     mode = a.ai or (cfg.get("ai") or {}).get("provider") or "heuristic"
-    trans = read_json(f / "transcript.json")
+    from .diarize import load_transcript
+    trans = load_transcript(f)
     loud = read_json(f / "loudness.json", {"peaks": []})
     moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"))
     out = f / "moments.json"
@@ -309,7 +319,8 @@ def cmd_run(a) -> int:
         try:
             out = Path(a.out).expanduser() if (a.out and len(srcs) == 1) else None
             f = prepare_one(src, a, cfg, out)
-            trans = read_json(f / "transcript.json")
+            from .diarize import load_transcript
+            trans = load_transcript(f)
             loud = read_json(f / "loudness.json", {"peaks": []})
             moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode,
                                    signals=read_json(f / "signals.json"))

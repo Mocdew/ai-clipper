@@ -196,6 +196,24 @@ signals:
   scene_threshold: 10
   # How much the picture moves each second (found while looking for cuts).
   motion: true
+  # Speaker changes per minute (needs diarization below). Rapid back-and-forth
+  # is marked ⇄ BACK-AND-FORTH in the transcript.
+  turn_rate: true
+
+# ---------------------------------------------------------------------
+# Who is speaking (speaker diarization, made during prepare)
+# ---------------------------------------------------------------------
+# Tells the voices apart so the transcript shows "S1: ...", "S2: ..." when
+# the speaker changes. Runs on your computer with a small voice model
+# (27 MB, downloads once into the data folder; about 2 minutes per hour of
+# speech on a recent laptop). Nothing to install, no account or token.
+#   auto = on, except in lite mode
+#   on   = always (also in lite mode)
+#   off  = never
+diarization: auto
+# How many people talk in your videos, if you know it (0 = detect it).
+# Set this if two people get the same label, or one person gets two.
+speakers: 0
 
 # ---------------------------------------------------------------------
 # Moment picking when running the script OUTSIDE Claude Code

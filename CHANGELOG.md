@@ -5,6 +5,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Speaker diarization: `prepare` writes `speakers.json` (who speaks when) using a WeSpeaker
+  ResNet34 voice model (ONNX, Apache-2.0, 27 MB, downloaded once with a checksum; runs on
+  ONNX Runtime, which is already installed) and numpy clustering that estimates the number
+  of speakers. No torch, no Hugging Face token. The transcript shows `S2: ...` when the
+  speaker changes, `signals.json` gets a `turn_rate` series (speaker changes per minute), and
+  rapid exchanges are marked `⇄ BACK-AND-FORTH` and score in the heuristic. New settings
+  `diarization: auto|on|off` (auto skips lite mode) and `speakers:` (known count).
+  `transcript.json` is never changed: speaker labels are merged in when it's read.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to
