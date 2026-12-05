@@ -1,0 +1,26 @@
+# Lint settings for `ruff check scripts tests` (CI runs it on every pull request).
+# Rules: ruff's classic defaults (pyflakes F + the error-level pycodestyle checks E4/E7/E9),
+# plus I (import order) and B (bugbear: likely bugs). Listed explicitly so a newer ruff
+# doesn't quietly add rules. Line length is only used to wrap sorted imports.
+line-length = 120
+target-version = "py310"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
+ignore = [
+    # Clipsmith raises friendly ClipperError messages from inside `except` blocks on
+    # purpose: the user sees one plain sentence, and chaining the low-level error adds nothing.
+    "B904",
+    # zip(strict=) would turn a silently shorter result into a crash; the zips here pair
+    # lists built side by side, so the extra check isn't worth the behaviour change.
+    "B905",
+]
+
+[lint.per-file-ignores]
+# render_clips defines encode() inside the per-clip loop and calls it in that same
+# iteration, so the loop variables it reads are always the current ones.
+"scripts/clipper/render.py" = ["B023"]
+
+[lint.isort]
+# scripts/ is put on sys.path at runtime, so `clipper` is this project's own package.
+known-first-party = ["clipper", "setup_env"]
