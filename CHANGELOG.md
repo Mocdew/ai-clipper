@@ -30,6 +30,25 @@ All notable changes to this project are documented here. Versions follow
   one-request mode. The skill's step 2 follows the same three phases, and
   `candidates --rules` prints the rubric and critic questions. `bench` records the selection
   style.
+- Speaker-aware face framing: face mode finds faces with OpenCV's YuNet model (FaceDetectorYN,
+  MIT, 0.2 MB, downloaded once with a checksum), links them into tracks across frames, and
+  frames whoever is talking: mouth movement is matched with the word timings and, with
+  diarization, each speaker label is mapped to the face whose mouth moves while they talk.
+  The choice is held for `min_shot_seconds`; the camera follows with a smoothed path (dead
+  zone, `face.max_pan_speed`) and cuts instead of panning when the speaker changes to
+  someone far away. Rapid back-and-forth between two people stacks both faces top/bottom
+  (`face.two_speaker: auto|off`, tall formats only). Works on joined, tightened and cold-open
+  clips (faces are mapped onto the clip timeline). Falls back to the Haar path with a one-line
+  log when the model can't be used; lite mode keeps the Haar path (`face.detector: haar`).
+  The detector, its version and the clip's speaker labels are part of the render fingerprint.
+- Speaker diarization: `prepare` writes `speakers.json` (who speaks when) using a WeSpeaker
+  ResNet34 voice model (ONNX, Apache-2.0, 27 MB, downloaded once with a checksum; runs on
+  ONNX Runtime, which is already installed) and numpy clustering that estimates the number
+  of speakers. No torch, no Hugging Face token. The transcript shows `S2: ...` when the
+  speaker changes, `signals.json` gets a `turn_rate` series (speaker changes per minute), and
+  rapid exchanges are marked `⇄ BACK-AND-FORTH` and score in the heuristic. New settings
+  `diarization: auto|on|off` (auto skips lite mode) and `speakers:` (known count).
+  `transcript.json` is never changed: speaker labels are merged in when it's read.
 - New `candidates` command for long videos: a shortlist of ~30 strong, distinct clip windows
   (`--k`), each printed with its score, the signals that fired, and 15 s of context before
   and 10 s after (`--context`, `--after`); saved to `candidates.json`. Near-duplicates are
