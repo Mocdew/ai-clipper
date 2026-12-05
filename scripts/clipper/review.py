@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .select import MAX_SEGMENTS, feature_mode, _parse_segments, moment_spans, snap_moments, spans_overlap
+from .select import MAX_SEGMENTS, _parse_segments, feature_mode, moment_spans, snap_moments, spans_overlap
 from .tighten import plan_keeps
 from .transcribe import all_words
 from .util import ClipperError, fmt_time, log, parse_time, read_json, write_json

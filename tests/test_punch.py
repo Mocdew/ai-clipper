@@ -12,8 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from clipper import punch, render  # noqa: E402
-from clipper.punch import (LEAD, LENGTH, emphasis_candidates, plan_punches, punch_mode,  # noqa: E402
-                           punches_for, zoom_at, zoom_expr)
+from clipper.punch import LEAD, LENGTH, emphasis_candidates, plan_punches, punch_mode, punches_for, zoom_at, zoom_expr  # noqa: E402
 
 
 def W(word, a, b):

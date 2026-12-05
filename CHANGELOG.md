@@ -15,6 +15,13 @@ All notable changes to this project are documented here. Versions follow
   `moments.prev.json`) and an append-only `edits.jsonl`. Rejected clips are left out of
   `post_queue.csv`. Renders save their command-line settings in `render_args.json` so
   re-renders match. New `review:` settings. Opening `review.html` directly stays read-only.
+- Tests: `python3 tests/run_tests.py` runs every `tests/test_*.py` (pytest when installed,
+  else each file as a script; `--coverage` prints coverage of `scripts/clipper`). CI uses it,
+  so new test files run automatically. New unit tests for select.py, captions.py, render.py,
+  outputs.py and util.py. The pytest-only test files (caption presets, caption keywords,
+  batch, post queue CSV, regressions) are unittest now and run without pytest. Dev-only tools
+  are in `scripts/requirements-dev.txt`. Lint now uses ruff's default rules plus import
+  order and bugbear (`ruff.toml`).
 - Auto zoom punch-ins: a quick, smooth zoom-in (1.0 to 1.12x in 0.25 s, held, eased back)
   on loudness / raised-voice peaks and laughter / applause / cheering from `signals.json`,
   and on strong words, `!` and CAPS in the transcript, mapped onto the clip's timeline after
