@@ -14,7 +14,9 @@ DEFAULT_CONFIG = PLUGIN_ROOT / "config.default.yaml"
 
 # Campaign-file keys that override top-level settings.
 CAMPAIGN_TOP_LEVEL = {"min_seconds", "max_seconds", "reframe", "clips_per_video", "niche",
-                      "language", "split", "captions", "variation", "schedule", "accounts"}
+                      "language", "split", "captions", "variation", "schedule", "aspect",
+                      "accounts"}
+ASPECTS = ("9:16", "4:5", "1:1")
 CAMPAIGN_FIELDS = {"name", "brief", "required_mentions", "required_hashtags", "extra_hashtags",
                    "banned_words", "notes"}
 
@@ -42,6 +44,19 @@ def _load_yaml(path: Path) -> dict:
     if not isinstance(data, dict):
         raise ClipperError(f"{path} should contain settings like `key: value`.")
     return data
+
+
+def normalize_aspect(value) -> str:
+    """'9:16', '4:5' or '1:1'. An unquoted 4:5 in YAML reads as the number 245 (base 60),
+    so numbers are turned back into m:s; 9x16 and 9/16 are accepted too."""
+    if value in (None, ""):
+        return "9:16"
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = f"{value // 60}:{value % 60}"
+    v = str(value).strip().lower().replace(" ", "").replace("x", ":").replace("/", ":")
+    if v not in ASPECTS:
+        raise ClipperError(f"aspect must be \"9:16\", \"4:5\" or \"1:1\" (got {value!r}).")
+    return v
 
 
 def find_campaign(name: str, cwd: Path | None = None) -> Path | None:
@@ -105,6 +120,7 @@ def load_config(cwd: Path | None = None, campaign: str | None = None,
         if not isinstance(preset, str) or preset not in CAPTION_PRESETS:
             raise ClipperError(f"captions.preset must be bold, minimal or boxed (got {preset!r}).")
         cfg["captions"] = deep_merge(deep_merge(captions, CAPTION_PRESETS[preset]), explicit_captions)
+    cfg["aspect"] = normalize_aspect(cfg.get("aspect"))
     if cfg.get("reframe") not in ("face", "blur", "split"):
         raise ClipperError(f"reframe must be face, blur or split (got {cfg.get('reframe')!r}).")
     if float(cfg["min_seconds"]) > float(cfg["max_seconds"]):

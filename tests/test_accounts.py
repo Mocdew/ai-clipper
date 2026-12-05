@@ -154,10 +154,10 @@ class FingerprintTest(unittest.TestCase):
     def test_account_changes_fingerprint_and_none_keeps_old(self):
         keeps = [(1.0, 20.0)]
         base = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass")
-        self.assertEqual(base, render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", None))
-        a = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", {"account": "a", "look": "hue=1"})
-        b = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", {"account": "b", "look": "hue=1"})
-        c = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", {"account": "a", "look": "hue=2"})
+        self.assertEqual(base, render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", extra=None))
+        a = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", extra={"account": "a", "look": "hue=1"})
+        b = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", extra={"account": "b", "look": "hue=1"})
+        c = render.render_fingerprint(self.META, keeps, {}, 1.0, "ass", extra={"account": "a", "look": "hue=2"})
         self.assertEqual(len({base, a, b, c}), 4)
 
 
@@ -182,6 +182,9 @@ class OutputsTest(unittest.TestCase):
         data = outputs.write_outputs(folder, {"title": "T"}, clips, self.CFG, [])
         with open(folder / "post_queue.csv", encoding="utf-8-sig") as f:
             rows = list(csv.DictReader(f))
+        for r in rows:  # cells starting with @ are written as '@ (spreadsheet formula guard)
+            self.assertFalse(r["account"].startswith("@"))
+            r["account"] = r["account"][1:] if r["account"].startswith("'") else r["account"]
         return folder, data, rows
 
     def test_rows_per_account_with_account_column(self):

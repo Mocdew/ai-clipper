@@ -12,6 +12,44 @@ All notable changes to this project are documented here. Versions follow
   and start/end moved by up to ±0.2 s without cutting a word (`variation.trim_jitter`).
   The account is part of the render fingerprint. `post_queue.csv` has a new `account`
   column and `review.html` groups clips by account.
+- Auto zoom punch-ins: a quick, smooth zoom-in (1.0 to 1.12x in 0.25 s, held, eased back)
+  on loudness / raised-voice peaks and laughter / applause / cheering from `signals.json`,
+  and on strong words, `!` and CAPS in the transcript, mapped onto the clip's timeline after
+  filler cuts and joined segments. At most one per 4 s and none in the first second. Part of
+  the same ffmpeg filtergraph (zoompan) in face, blur and split mode (split zooms only the
+  facecam). New `zoom_punch: auto|off` setting and `--zoom-punch`; off in lite mode. The
+  punch-in times are part of the render fingerprint and listed in `clips.json`.
+- Hook headline overlay: an optional headline at the top of each clip for its first seconds
+  (white text on a coloured box, at most 2 lines, fades out), from the moment's new
+  `"headline"` field or its title. Burned in from the same .ass file as the captions (no
+  extra ffmpeg pass), with the same size/position variation. New `headline:` settings (off
+  by default) and `--headline on|off`; shown in `review.html` and `clips.json`.
+- Cold open (`cold_open: auto`, off by default): a moment can add `"cold_open": [start, end]`,
+  a 2-6 s line from inside the clip that plays first, then a hard cut to the clip's start
+  (the line is heard twice). Snapped to word boundaries; ignored with a warning when it is
+  outside the clip, in its first 3 s, or can't be 2-6 s. Rendered as one more joined part;
+  captions show the line twice, with a new caption line after the cut.
+- Loop endings (`loop_endings: auto`, off by default): a moment with `"loop": true` ends at the
+  best sentence end within 3 s that is followed by a pause (preferring a question, a colon or
+  "...said"), with 0.1 s padding before the first word and a 0.15 s faded-out tail after the
+  last, so the clip replays seamlessly.
+- The selection rules (`transcript --rules`, the LLM prompt) describe these fields only when
+  the setting is on.
+- Export formats: every clip gets `clips/<name>.srt` (built from the same remapped words as the
+  burned captions, so it stays in sync on tightened and joined clips; 1-2 lines, max 42
+  characters). New `aspect: "9:16" | "4:5" | "1:1"` setting and `--aspect` flag (1080x1920,
+  1080x1350, 1080x1080): face crop, blur, split, zoom and caption layout adapt, and the size is
+  part of the render cache key. New `captions.burn` setting and `--no-burn` flag render without
+  burned-in captions (the .srt is still written). `clips.json` and `review.html` show the size
+  and the .srt path.
+- Analytics import: `analytics import <export>` reads the CSV/XLSX/JSON you export from YouTube
+  Studio, TikTok Studio or Meta Business Suite (no logins, scraping or APIs), detects the
+  platform from the headers, matches rows to clips by caption/title and date, and stores
+  views, watch time, completion, likes, shares, comments, follows and the clip's features
+  (length, seconds tightened, joined parts, reframe mode, signal features) in
+  `<data folder>/profile/analytics.json`. `analytics link` fixes unmatched rows by hand;
+  `analytics report` shows top/bottom clips per platform and feature correlations (only with
+  30+ posts). New `analytics:` settings, including `analytics.columns` for renamed columns.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to
@@ -34,6 +72,8 @@ All notable changes to this project are documented here. Versions follow
   `bench/.work/results-<time>.json`, and `--compare` highlights regressions. Two synthetic
   cases run offline in CI.
 - Add bold, minimal and boxed caption presets with per-setting overrides.
+- Fix `post_queue.csv` cells starting with `@`, `=`, `+` or `-` showing `#NAME?` or being
+  evaluated as formulas in Excel; such cells now start with `'` (#22).
 
 - Renamed to **Clipsmith** (formerly AI Clipper). Plugin ID, install commands and the data folder are unchanged.
 - Open-source community files: contributing guide, code of conduct, security policy,

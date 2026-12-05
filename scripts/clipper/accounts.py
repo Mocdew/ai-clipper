@@ -124,12 +124,14 @@ def trim_spans(spans: list[list[float]], words: list[dict], seed: str, account: 
 def account_moment(m: dict, words: list[dict], cfg: dict, seed: str, account: str,
                    window: list[float] | None = None) -> tuple[dict, str | None]:
     """The moment with its ends nudged for this account, and the colour filter to add.
-    Unchanged (and no filter) when variation is off."""
+    Unchanged (and no filter) when variation is off; ends kept for loop endings."""
     var = cfg.get("variation") or {}
     if not bool(var.get("enabled", True)):
         return m, None
     spans = m.get("segments") or [[m["start"], m["end"]]]
-    new = trim_spans(spans, words, seed, account, float(var.get("trim_jitter", 0.2)), window,
+    # A loop ending's start and end are tuned to replay seamlessly: leave them exactly.
+    trim = 0.0 if m.get("loop") else float(var.get("trim_jitter", 0.2))
+    new = trim_spans(spans, words, seed, account, trim, window,
                      cfg.get("min_seconds"), cfg.get("max_seconds"))
     out = {**m, "start": new[0][0], "end": new[-1][1]}
     if m.get("segments"):
