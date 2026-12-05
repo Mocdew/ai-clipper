@@ -37,6 +37,7 @@
 
   function fromClip(c) {
     return {parts: (c.segments || [[c.start, c.end]]).map(p => [p[0], p[1]]), snap: !!c.snap,
+            cold: c.cold_open ? [c.cold_open[0], c.cold_open[1]] : null, loop: !!c.loop,
             title: c.title || '', headline: c.headline || '', captions: (c.captions || []).slice(0, 3),
             approved: c.approved ?? null, reason: c.reject_reason || '', note: c.note || '',
             dirty: false, tdirty: false};
@@ -59,8 +60,10 @@
       prev = w;
       const mid = (w.start + w.end) / 2;
       const cls = !inSpan(mid) ? 'out' : (kept(mid) ? 'in' : 'cut');
-      const tip = t2(w.start) + (cls === 'cut' ? ' · cut by tightening' : '') + ' · click to move the nearest start/end here';
-      out.push(`<span class="${cls}" data-w="${j}" title="${h(tip)}">${h(w.word)}</span>`);
+      const co = e.cold && mid >= e.cold[0] && mid <= e.cold[1];
+      const tip = t2(w.start) + (cls === 'cut' ? ' · cut by tightening' : '') + (co ? ' · cold open (also plays first)' : '') +
+        ' · click to move the nearest start/end here';
+      out.push(`<span class="${cls}${co ? ' co' : ''}" data-w="${j}" title="${h(tip)}">${h(w.word)}</span>`);
     });
     return out.join(' ') || '<span class="gap">No words here.</span>';
   }
@@ -75,26 +78,36 @@
     const parts = e.parts.map((pt, p) => `<div class="ed-part"><span class="lab">${multi ? 'Part ' + (p + 1) : 'Clip'}</span>` +
       `Start ${nud(p, 0)} End ${nud(p, 1)}` +
       (multi ? ` <button data-rm="${p}" title="Remove this part from the clip">Remove part</button>` : '') + '</div>').join('');
-    const total = e.parts.reduce((s, p) => s + p[1] - p[0], 0);
+    const F = S.features || {};
+    const coRow = e.cold ? `<div class="ed-part"><span class="lab">Cold open</span>` +
+      `<span class="ed-t"><button data-c="0,-0.5">-0.5</button><b>${t2(e.cold[0])}</b><button data-c="0,0.5">+0.5</button></span>–` +
+      `<span class="ed-t"><button data-c="1,-0.5">-0.5</button><b>${t2(e.cold[1])}</b><button data-c="1,0.5">+0.5</button></span>` +
+      ` <span class="ed-len">plays first, then again in place</span> <button class="ed-co-rm">Remove cold open</button></div>` : '';
+    const loopRow = (F.loop_endings || e.loop) ?
+      `<label class="ed-loop"><input type="checkbox" class="ed-loopck" ${e.loop ? 'checked' : ''} ${F.loop_endings ? '' : 'disabled'}> Loop ending` +
+      `${F.loop_endings ? '' : ' (loop_endings is off in the settings)'}</label>` : '';
+    const total = e.parts.reduce((s, p) => s + p[1] - p[0], 0) + (e.cold ? e.cold[1] - e.cold[0] : 0);
     const wr = c.will_render, r = c.rendered || {};
     let len = `${total.toFixed(1)} s of video`;
     if (e.tdirty) len += ' (not saved yet)';
     else if (wr) len = `${(wr.segments || [[wr.start, wr.end]]).reduce((s, p) => s + p[1] - p[0], 0).toFixed(1)} s of video → ` +
       `${wr.seconds.toFixed(1)} s after tightening`;
     if (r.duration) len += ` · now rendered: ${Number(r.duration).toFixed(1)} s` +
-      (r.tightened_seconds >= 0.05 ? ` (tightened −${Number(r.tightened_seconds).toFixed(1)} s)` : '');
+      (r.tightened_seconds >= 0.05 ? ` (tightened −${Number(r.tightened_seconds).toFixed(1)} s)` : '') +
+      (r.cold_open_seconds ? ` (cold open +${Number(r.cold_open_seconds).toFixed(1)} s)` : '');
+    const size = c.width && c.height ? ` · ${c.width}×${c.height}` : '';
     const reasons = Object.entries(S.reasons).map(([k, v]) => `<option value="${k}" ${e.reason === k ? 'selected' : ''}>${h(v)}</option>`).join('');
     const badge = (c.changed || []).length ? '<span class="ed-badge">changed, not rendered yet</span>' : '';
     const msg = e.msg || ((c.warnings || []).join(' '));
     e.el.innerHTML = `
-      <div class="ed-h">Edit clip ${i + 1}${badge}</div>
-      ${parts}
+      <div class="ed-h">Edit clip ${i + 1}<span class="ed-len">${h(size)}</span>${badge}</div>
+      ${parts}${coRow}
       <div class="ed-foot"><label><input type="checkbox" class="ed-snap" ${e.snap ? 'checked' : ''}> Snap to sentence</label>
-        <span class="ed-len">${h(len)}</span>
+        ${loopRow}<span class="ed-len">${h(len)}</span>
         ${S.source_preview ? `<button class="ed-prev">${e.previewing ? '■ Back to rendered clip' : '▶ Preview edit'}</button>` : ''}</div>
       <div class="ed-strip">${strip(i)}</div>
       <label class="blk">Title<input type="text" class="ed-f" data-f="title" maxlength="200" value="${h(e.title)}"></label>
-      <label class="blk">Headline (optional)<input type="text" class="ed-f" data-f="headline" maxlength="200" value="${h(e.headline)}"></label>
+      <label class="blk">Headline (optional${F.headline ? ', shown at the top for the first seconds; empty = the title' : '; the headline overlay is off in the settings'})<input type="text" class="ed-f" data-f="headline" maxlength="200" value="${h(e.headline)}"></label>
       <label class="blk">Post captions${[0, 1, 2].map(k => `<textarea class="ed-cap" data-k="${k}">${h(e.captions[k] || '')}</textarea>`).join('')}</label>
       <div class="ed-dec"><button class="ed-ok ${e.approved === true ? 'on-ok' : ''}">✓ Approve</button>
         <button class="ed-no ${e.approved === false ? 'on-no' : ''}">✗ Reject</button>
@@ -145,7 +158,7 @@
   }
 
   function bodyOf(e) {
-    const b = {snap: e.snap, title: e.title, headline: e.headline, captions: e.captions.filter(x => x && x.trim()),
+    const b = {snap: e.snap, cold_open: e.cold, loop: e.loop, title: e.title, headline: e.headline, captions: e.captions.filter(x => x && x.trim()),
                approved: e.approved, reject_reason: e.approved === false ? (e.reason || null) : null, note: e.note};
     if (e.parts.length > 1) b.segments = e.parts;
     else Object.assign(b, {segments: null, start: e.parts[0][0], end: e.parts[0][1]});
@@ -157,7 +170,7 @@
     S.clips[i] = r.clip;
     const fresh = fromClip(r.clip);
     if (keepText) {   // a decision-only save keeps the unsaved edits in the form
-      ['parts', 'snap', 'title', 'headline', 'captions', 'dirty', 'tdirty'].forEach(k => { fresh[k] = e[k]; });
+      ['parts', 'snap', 'cold', 'loop', 'title', 'headline', 'captions', 'dirty', 'tdirty'].forEach(k => { fresh[k] = e[k]; });
     }
     E[i] = Object.assign(fresh, keep, {msg: (r.warnings || []).join(' ') || (r.changed.length ? 'Saved.' : 'No changes.'), err: false});
     draw(i);
@@ -203,7 +216,7 @@
       return;
     }
     e.previewing = true;
-    const parts = e.parts.map(p => p.slice());
+    const parts = (e.cold ? [e.cold.slice()] : []).concat(e.parts.map(p => p.slice()));
     let k = 0;
     const go = () => { v.currentTime = parts[0][0]; v.play().catch(() => {}); };
     v.ontimeupdate = () => {
@@ -276,6 +289,13 @@
     if (b.dataset.n) {
       const [p, k, d] = b.dataset.n.split(',').map(Number);
       setTime(i, p, k, e.parts[p][k] + d);
+    } else if (b.dataset.c) {
+      const [k, d] = b.dataset.c.split(',').map(Number);
+      e.cold[k] = r2(e.cold[k] + d);
+      if (e.cold[1] - e.cold[0] < 1) e.cold[k] = r2(e.cold[k] - d);
+      e.tdirty = true; draw(i); updateCount();
+    } else if (b.classList.contains('ed-co-rm')) {
+      e.cold = null; e.tdirty = true; draw(i); updateCount();
     } else if (b.dataset.rm !== undefined) {
       if (e.parts.length > 1) { e.parts.splice(+b.dataset.rm, 1); e.tdirty = true; draw(i); updateCount(); }
     } else if (b.dataset.w !== undefined) {
@@ -309,6 +329,7 @@
     if (!el) return;
     const i = +el.dataset.i, e = E[i], t = ev.target;
     if (t.classList.contains('ed-snap')) { e.snap = t.checked; e.tdirty = true; draw(i); updateCount(); }
+    else if (t.classList.contains('ed-loopck')) { e.loop = t.checked; e.tdirty = true; draw(i); updateCount(); }
     else if (t.classList.contains('ed-reason')) { e.reason = t.value; decide(i, false); }
   });
 

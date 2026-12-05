@@ -248,6 +248,65 @@ class ApiTest(ReviewTestBase):
         self.assertEqual([select.moment_spans(m) for m in clean], [select.moment_spans(c) for c in clips])
 
 
+class NewClipFieldsTest(unittest.TestCase):
+    """Cold open, loop ending, headline and output size survive the review round trip."""
+    words = all_words(synthetic_transcript())
+    cfg = {**CFG, "cold_open": "auto", "loop_endings": "auto"}
+
+    def snapped(self):
+        clean, warns = select.snap_moments([
+            {"start": 10.0, "end": 41.0, "cold_open": [24.0, 28.5], "title": "Cold", "score": 9},
+            {"start": 128.0, "end": 158.0, "loop": True, "title": "Loop", "score": 8, "headline": "Big  news"},
+        ], self.words, self.cfg, [0, 180])
+        return clean
+
+    def test_keep_times_keeps_cold_open_and_loop(self):
+        clean = self.snapped()
+        co, lp = clean
+        self.assertTrue(co.get("cold_open") and lp.get("loop"))
+        rendered = [{**m, "file": f"clips/0{i}.mp4", "srt": "x.srt", "width": 1080, "height": 1350, "punches": [2.0],
+                     "cold_open_seconds": 4.0} for i, m in enumerate(clean, 1)]
+        moments = [review.moment_from_clip(c) for c in rendered]
+        self.assertFalse({"srt", "width", "height", "punches", "cold_open_seconds"} & set(moments[0]))
+        again, warns = select.snap_moments(moments, self.words, self.cfg, [0, 180])
+        self.assertEqual(again[0]["cold_open"], co["cold_open"])
+        self.assertAlmostEqual(again[0]["duration"], co["duration"], places=2)
+        self.assertTrue(again[1]["loop"])
+        self.assertEqual(again[1]["headline"], "Big news")
+        self.assertEqual([select.moment_spans(m) for m in again], [select.moment_spans(m) for m in clean])
+
+    def test_cold_open_outside_the_edited_clip_is_dropped(self):
+        co = self.snapped()[0]
+        m = {**review.moment_from_clip(co), "start": co["cold_open"][1] + 0.5}
+        again, warns = select.snap_moments([m], self.words, self.cfg, [0, 180])
+        self.assertNotIn("cold_open", again[0])
+        self.assertTrue(any("cold_open" in w for w in warns))
+
+
+class ApiNewFieldsTest(ReviewTestBase):
+    def setUp(self):
+        super().setUp()
+        self.app.cfg.update({"cold_open": "auto", "loop_endings": "auto", "headline": {"enabled": True},
+                             "aspect": "4:5"})
+
+    def test_cold_open_and_loop_edits(self):
+        d = self.app.api_clips()
+        self.assertEqual(d["features"], {"headline": True, "cold_open": True, "loop_endings": True, "aspect": "4:5"})
+        c0 = d["clips"][0]
+        r = self.app.api_moment(0, {"cold_open": [c0["start"] + 12.0, c0["start"] + 16.0], "loop": True})
+        self.assertEqual(set(r["changed"]), {"cold_open", "loop"})
+        self.assertTrue(r["clip"]["will_render"]["cold_open"])
+        self.assertIn("cold_open", r["clip"]["changed"])
+        e = self.edits()[-1]
+        self.assertTrue(e["after"]["cold_open"] and e["after"]["loop"])
+        r = self.app.api_moment(0, {"cold_open": None, "loop": False})
+        self.assertIsNone(r["clip"]["cold_open"])
+        self.assertFalse(r["clip"]["loop"])
+        for bad in ({"cold_open": "soon"}, {"loop": "yes"}):
+            with self.assertRaises(review.ApiError):
+                self.app.api_moment(0, bad)
+
+
 class SecurityTest(ReviewTestBase):
     def test_token_and_host_checks(self):
         app = self.app

@@ -125,8 +125,11 @@ def run_ffmpeg(args: list[str], cwd: Path | None = None, what: str = "ffmpeg") -
 
 def ffprobe(path: Path) -> dict:
     need_ffmpeg()
+    # Resolve first: a relative path starting with '-' would be read as an
+    # ffprobe option instead of an input file.
+    resolved = str(Path(path).expanduser().resolve())
     proc = subprocess.run([_bin("ffprobe"), "-v", "error", "-print_format", "json", "-show_format",
-                           "-show_streams", str(path)], capture_output=True, text=True,
+                           "-show_streams", resolved], capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise ClipperError(f"Couldn't read the video file {path}: {proc.stderr.strip()[-300:]}")

@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .select import MAX_SEGMENTS, _parse_segments, moment_spans, snap_moments, spans_overlap
+from .select import MAX_SEGMENTS, feature_mode, _parse_segments, moment_spans, snap_moments, spans_overlap
 from .tighten import plan_keeps
 from .transcribe import all_words
 from .util import ClipperError, fmt_time, log, parse_time, read_json, write_json
@@ -37,8 +37,9 @@ REJECT_REASONS = {"weak_hook": "Weak hook", "needs_context": "Needs context", "b
                   "wrong_crop": "Wrong crop", "other": "Other"}
 # What render/write_outputs add to a moment; everything else in a clip is the moment itself
 # (so fields other features carry through snap_moments survive a review re-render).
-RENDER_KEYS = {"file", "reframe", "reframe_note", "duration", "source_seconds", "tightened_seconds", "zoom",
-               "caption_size", "caption_y", "posts", "required_tags", "text", "banned_hits"}
+RENDER_KEYS = {"file", "srt", "width", "height", "reframe", "reframe_note", "duration", "source_seconds",
+               "tightened_seconds", "cold_open_seconds", "zoom", "punches", "caption_size", "caption_y", "posts",
+               "required_tags", "text", "banned_hits"}
 PREVIEW_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}
 MAX_BODY = 256 * 1024
 MAX_TRANSCRIPT_SPAN = 900.0
@@ -52,11 +53,11 @@ event       "edit"
 video       {title, source} of the source video
 clip        clip number (1-based) and file (clips/01_....mp4) at the time of the edit
 title, score, niche, campaign
-original    {start, end, segments, duration}: the clip as first picked, before any review edit
-before      {start, end, segments, snap}: the clip before this save
-after       {start, end, segments, snap}: the clip after this save
-changed     names of the fields this save changed (times, snap, captions, headline, title,
-            approved, reject_reason, note)
+original    {start, end, segments, cold_open, duration}: the clip as first picked, before any review edit
+before      {start, end, segments, cold_open, loop, snap}: the clip before this save
+after       {start, end, segments, cold_open, loop, snap}: the clip after this save
+changed     names of the fields this save changed (times, snap, cold_open, loop, captions,
+            headline, title, approved, reject_reason, note)
 approved    true (approved), false (rejected) or null (no decision yet)
 reject_reason  one of weak_hook, needs_context, boring, wrong_crop, other, or null
 note        free text from the user ("" when none)
@@ -148,7 +149,11 @@ class ReviewApp:
         out = []
         if rec is None or _spans(rec) != _spans(c):
             out.append("times")
-        for k in ("title", "captions", "headline", "approved"):
+        for k in ("cold_open", "loop", "title", "captions", "headline", "approved"):
+            if rec is not None and k in ("cold_open", "loop"):
+                if _val(rec.get(k)) != _val(c.get(k)):
+                    out.append(k)
+                continue
             if _val(m.get(k)) != _val(c.get(k)):
                 out.append(k)
         return out
@@ -160,14 +165,17 @@ class ReviewApp:
             if rec else []
         return {"index": i, "file": c.get("file"), "title": m.get("title"), "score": m.get("score"),
                 "start": m.get("start"), "end": m.get("end"), "segments": m.get("segments"),
+                "cold_open": m.get("cold_open"), "loop": bool(m.get("loop")),
+                "width": c.get("width"), "height": c.get("height"),
                 "snap": not m.get("keep_times", True), "captions": list(m.get("captions") or []),
                 "headline": m.get("headline") or "", "approved": m.get("approved"),
                 "reject_reason": m.get("reject_reason"), "note": m.get("note") or "",
                 "will_render": ({"start": rec["start"], "end": rec["end"], "segments": rec.get("segments"),
+                                 "cold_open": rec.get("cold_open"), "loop": bool(rec.get("loop")),
                                  "seconds": round(sum(b - a for a, b in keeps), 2)} if rec else None),
                 "keeps": keeps, "warnings": warns,
                 "rendered": {k: c.get(k) for k in ("start", "end", "segments", "duration", "source_seconds",
-                                                   "tightened_seconds", "reframe")},
+                                                   "tightened_seconds", "cold_open_seconds", "reframe")},
                 "changed": self._changed(i, rec)}
 
     # ------------------------------------------------------------ handlers
@@ -177,6 +185,10 @@ class ReviewApp:
         return {"title": self.data.get("title"), "window": self.window,
                 "min_seconds": self.cfg.get("min_seconds"), "max_seconds": self.cfg.get("max_seconds"),
                 "max_segments": MAX_SEGMENTS, "reasons": REJECT_REASONS,
+                "features": {"headline": bool((self.cfg.get("headline") or {}).get("enabled", False)),
+                             "cold_open": feature_mode(self.cfg, "cold_open") == "auto",
+                             "loop_endings": feature_mode(self.cfg, "loop_endings") == "auto",
+                             "aspect": str(self.cfg.get("aspect") or "9:16")},
                 "source_preview": self.source_preview() is not None, "clips": clips, "status": self.api_status()}
 
     def api_transcript(self, query: dict) -> dict:
@@ -212,7 +224,8 @@ class ReviewApp:
                 changed.append("times")
             if m.get("keep_times", True) != before.get("keep_times", True):
                 changed.append("snap")
-            changed += [k for k in ("title", "captions", "headline", "approved", "reject_reason", "note")
+            changed += [k for k in ("cold_open", "loop", "title", "captions", "headline", "approved",
+                                    "reject_reason", "note")
                         if _val(m.get(k)) != _val(before.get(k))]
             if not changed:
                 return {"ok": True, "changed": [], "clip": self.clip_view(i), "warnings": []}
@@ -222,7 +235,7 @@ class ReviewApp:
             if "original" not in m:
                 c = self.data["clips"][i]
                 m["original"] = {"start": c.get("start"), "end": c.get("end"), "segments": c.get("segments"),
-                                 "duration": c.get("duration")}
+                                 "cold_open": c.get("cold_open"), "duration": c.get("duration")}
             for j, other in enumerate(self.moments):
                 if j != i and other.get("approved") is not False and spans_overlap(rec, other):
                     warns.append(f"Clip {i + 1} now overlaps clip {j + 1}; the render keeps only the "
@@ -290,6 +303,22 @@ class ReviewApp:
                                     "with each start before its end.")
         if "snap" in body:
             m["keep_times"] = not bool(body["snap"])
+        if "cold_open" in body:
+            co = body["cold_open"]
+            if co in (None, []):
+                m.pop("cold_open", None)
+            else:
+                span = _parse_segments([co]) if isinstance(co, list) else None
+                if not span:
+                    raise ApiError(400, "'cold_open' must be [start, end] or null.")
+                m["cold_open"] = [round(span[0][0], 2), round(span[0][1], 2)]
+        if "loop" in body:
+            if body["loop"] not in (True, False, None):
+                raise ApiError(400, "'loop' must be true or false.")
+            if body["loop"]:
+                m["loop"] = True
+            else:
+                m.pop("loop", None)
         for key, limit in (("title", 200), ("headline", 200), ("note", 1000)):
             if key in body:
                 v = body[key]
@@ -332,6 +361,7 @@ class ReviewApp:
     def _log_edit(self, i: int, before: dict, m: dict, changed: list[str]) -> None:
         def times(x):
             return {"start": x.get("start"), "end": x.get("end"), "segments": x.get("segments"),
+                    "cold_open": x.get("cold_open"), "loop": bool(x.get("loop")),
                     "snap": not x.get("keep_times", True)}
         ev = {"v": EDIT_LOG_VERSION, "time": _now(), "event": "edit",
               "video": {"title": self.meta.get("title"), "source": self.meta.get("source")},

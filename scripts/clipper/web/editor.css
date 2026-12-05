@@ -19,6 +19,9 @@ button:disabled{opacity:.5;cursor:default}
 .ed-strip .out{color:var(--muted);opacity:.55}
 .ed-strip .in{background:rgba(10,124,255,.12)}
 .ed-strip .cut{background:rgba(181,71,8,.12);text-decoration:line-through}
+.ed-strip .co{box-shadow:inset 0 -2px 0 var(--accent)}
+.ed-loop{font-size:14px}
+.ed-h .ed-len{margin-left:8px;font-weight:400}
 .ed-strip .gap{color:var(--muted);padding:0 6px}
 .ed label.blk{display:grid;gap:4px;font-size:13px;color:var(--muted)}
 .ed input[type=text],.ed textarea,.ed select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
