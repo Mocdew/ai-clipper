@@ -58,6 +58,14 @@ class LockTest(Patched):
                 self.assertIn(name.lower(), pinned)
         self.assertNotIn(str(Path.home()), lock)  # no machine-specific paths
 
+    def test_windows_line_endings_keep_the_lock_current(self):
+        with tempfile.TemporaryDirectory() as d:
+            req = Path(d) / "requirements.txt"
+            text = setup_env.REQUIREMENTS.read_bytes().replace(b"\r\n", b"\n")
+            req.write_bytes(text.replace(b"\n", b"\r\n"))  # as git checks it out on Windows
+            self.patch(setup_env, "REQUIREMENTS", req)
+            self.assertTrue(setup_env.lock_current())
+
     def test_changed_requirements_make_the_lock_stale(self):
         with tempfile.TemporaryDirectory() as d:
             req = Path(d) / "requirements.txt"

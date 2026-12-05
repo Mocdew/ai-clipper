@@ -152,11 +152,17 @@ def install_uv() -> str | None:
     return uv
 
 
+def requirements_digest() -> str:
+    """Hash of requirements.txt as recorded in the lock. Line endings are normalised, since
+    git on Windows usually checks files out with CRLF."""
+    return hashlib.sha256(REQUIREMENTS.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
 def lock_current() -> bool:
     """requirements.lock exists and was made from the current requirements.txt."""
     try:
         head = LOCK.read_text(encoding="utf-8").splitlines()[:10]
-        want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()[:16]
+        want = requirements_digest()
     except OSError:
         return False
     return f"# requirements.txt sha256: {want}" in head
@@ -168,7 +174,7 @@ def write_lock(uv: str) -> int:
            "--quiet", "--no-header", "-o", str(LOCK)]
     if run(cmd) != 0:
         return 2
-    want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()[:16]
+    want = requirements_digest()
     header = ("# Pinned versions of requirements.txt for every platform. Don't edit by hand; after\n"
               "# changing requirements.txt run:  python3 scripts/setup_env.py --lock\n"
               f"# requirements.txt sha256: {want}\n")
