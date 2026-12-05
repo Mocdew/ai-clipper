@@ -36,10 +36,12 @@ def download_mode(cfg: dict, seconds: float) -> str:
 
 
 def moment_spans(moments: list[dict]) -> list[tuple[float, float]]:
-    """Every [start, end] of video the moments use (each segment of a joined clip)."""
+    """Every [start, end] of video the moments use (each segment of a joined clip, and the
+    cold open, which is normally inside the clip but may come from elsewhere)."""
     out = []
     for m in moments:
-        for a, b in (m.get("segments") or [[m["start"], m["end"]]]):
+        spans = list(m.get("segments") or [[m["start"], m["end"]]]) + ([m["cold_open"]] if m.get("cold_open") else [])
+        for a, b in spans:
             out.append((float(a), float(b)))
     return out
 

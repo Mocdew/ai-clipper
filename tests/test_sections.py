@@ -122,6 +122,8 @@ class PlanningTest(unittest.TestCase):
     def test_moment_spans_use_segments(self):
         ms = [{"start": 10, "end": 40}, {"start": 100, "end": 400, "segments": [[100, 120], [380, 400]]}]
         self.assertEqual(sections.moment_spans(ms), [(10.0, 40.0), (100.0, 120.0), (380.0, 400.0)])
+        co = [{"start": 10, "end": 40, "cold_open": [600, 604]}]
+        self.assertEqual(sections.moment_spans(co), [(10.0, 40.0), (600.0, 604.0)], "cold open fetched too")
 
     def test_section_key(self):
         k = sections.section_key(URL, 98, 132, 1080)
