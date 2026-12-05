@@ -296,6 +296,15 @@ signals:
   # How much the picture moves each second (found while looking for cuts).
   motion: true
 
+# Candidate shortlist (the "candidates" command, and the no-AI heuristic).
+candidates:
+  # Clips that change subject halfway lose points. How sentences are compared:
+  #   auto   = a small AI model on your computer (23 MB, downloads once);
+  #            word overlap in lite mode or if the model can't load
+  #   minilm = always try the model;  tfidf = word overlap only (no download)
+  #   off    = don't check for topic changes
+  topic_model: auto
+
 # ---------------------------------------------------------------------
 # Moment picking when running the script OUTSIDE Claude Code
 # ---------------------------------------------------------------------

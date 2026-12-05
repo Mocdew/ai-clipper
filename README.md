@@ -311,6 +311,18 @@ Defaults live in [`config.default.yaml`](config.default.yaml), every setting com
 in plain English. To change one, create `clipper.yaml` in the folder you work from and copy
 just the lines you want to change. Campaign files override both.
 
+### Long videos: a candidate shortlist
+
+For videos over about 30 minutes Claude doesn't read every line first. It runs
+`clipper_cli.py candidates "<folder>"`, which lists the ~30 strongest clip windows (scored
+with the signal map and the words, with near-duplicates removed and no more than 30% of the
+list from any tenth of the video), each with 15 s of context before and 10 s after, and
+saves them to `candidates.json`. Claude judges those and still reads any part of the
+transcript it wants. Windows that change subject halfway lose points: sentences are compared
+with a small local embedding model ([all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
+Apache-2.0, 23 MB, downloaded once with a checksum; word overlap is used instead in lite mode
+or if it can't load). Set `candidates.topic_model` in `clipper.yaml` to change this.
+
 ## Signal map
 
 While preparing, Clipsmith also writes `signals.json` in the clip folder: per-second talking
@@ -371,7 +383,8 @@ python3 scripts/clipper_cli.py run "<url-or-file>" --clips 5 --ai openai    # ne
 density, with no AI (weights in `HEURISTIC_WEIGHTS` at the top of `scripts/clipper/select.py`).
 The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.model` or
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
-Step by step: `prepare`, `transcript`, `select`, `render`. See `clipper_cli.py --help`.
+Step by step: `prepare`, `transcript` (or `candidates` for long videos), `select`, `render`.
+See `clipper_cli.py --help`.
 
 ## Analytics import (which clips actually performed)
 
@@ -502,6 +515,7 @@ change to selection made it better or worse:
 python3 scripts/clipper_cli.py bench --ai heuristic --k 5
 python3 scripts/clipper_cli.py bench --ai groq --compare bench/.work/results-<time>.json
 python3 scripts/clipper_cli.py bench --ai file --moments-dir my-moments/   # moments.json made by Claude
+python3 scripts/clipper_cli.py bench --ai candidates --k 30   # recall of the candidate shortlist
 ```
 
 It prints precision@k, recall@k, hook error and length compliance per case, writes
