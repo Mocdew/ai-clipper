@@ -143,7 +143,7 @@ class SegmentSnapTest(unittest.TestCase):
         segs = out[0]["segments"]
         self.assertEqual(len(segs), 2)
         starts = {round(w["start"], 2) for w in self.words}
-        for a, b in segs:
+        for a, _b in segs:
             self.assertTrue(any(abs(a + 0.3 - s) < 0.05 for s in starts) or a == 0, a)
         self.assertAlmostEqual(out[0]["duration"], sum(b - a for a, b in segs), places=1)
         self.assertEqual(out[0]["start"], segs[0][0])

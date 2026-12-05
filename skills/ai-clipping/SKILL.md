@@ -52,6 +52,8 @@ From the user's request (or `$ARGUMENTS` when invoked as a command) work out:
 | whisper model | `small` (`base` in lite mode) | "fast", "quick" -> `--model base`; "most accurate" -> `--model medium` |
 | performance | `auto` (lite on weak computers) | "my PC is slow", "old laptop", "lite mode", "it froze last time" -> `--performance lite`; "full quality" -> `--performance normal` |
 | facecam box | config | "facecam is top right" -> see Split mode below |
+| aspect | `9:16` (1080x1920) | "for the Instagram feed", "4:5", "portrait post" -> `--aspect 4:5` (1080x1350); "square", "1:1", "LinkedIn" -> `--aspect 1:1` (1080x1080) |
+| burned captions | on | "no captions on the video", "I'll add captions in TikTok", "clean video" -> `--no-burn` (the .srt is still written) |
 
 If no source was given, ask for it. Otherwise don't ask questions: choose sensible
 defaults and say what you chose.
@@ -107,6 +109,11 @@ Add `--force` only to redo everything.
    (`CLI transcript "<folder>" --chunk N`). Short videos: keep reading the full transcript.
 2. Choose the best N moments following these rules:
 
+If the transcript header has a `# THIS USER'S TASTE` block, it was learned from this user's
+own approvals, rejections and trims in the review editor: weigh it when picking (it never
+overrides the rules below or a campaign brief). Mention `CLI profile --show` / `--reset` only
+if the user asks what Clipsmith learned about them.
+
 ### Selection rules
 - **Strong hook in the first 2 seconds:** start AT the most interesting line or the
   punchline, not the slow setup. The first sentence must make people stop scrolling.
@@ -124,6 +131,15 @@ Add `--force` only to redo everything.
   3 segments into one clip with `"segments"` (below). Only do it when the joined clip reads
   naturally with no missing context, and say so in `reason`. The total length must still be
   within min/max.
+- **Cold open (only when the rules printed by `transcript --rules` mention it, i.e.
+  `cold_open: auto`):** if the best line is more than 5 s into the clip and the clip can't
+  simply start there (the setup is needed), add `"cold_open": [start, end]` (2-6 s around
+  that line, inside the clip). The clip opens with that line, hard-cuts back to the start
+  and plays in full, so the line is heard twice. Use it rarely, for a genuinely great line.
+- **Loop ending (only when the rules mention it, i.e. `loop_endings: auto`):** if the last
+  sentence leads naturally back into the first line (a question that the opening answers,
+  "and he said..." before a quote), add `"loop": true`. The end moves (up to 3 s) to the best
+  sentence end followed by a pause, and the padding is trimmed so the replay is seamless.
 - **Fillers and pauses are cut automatically** ("um", "uh", "you know" between pauses, and
   pauses longer than ~0.45 s), so don't skip a great moment because the speaker hesitates.
 - **Captions:** 3 distinct variants per clip, each with a different wording and angle
@@ -151,21 +167,44 @@ start and the last one's end:
    "captions": ["...", "...", "..."]}
 ```
 
+Optionally add `"headline"`: up to 6 words shown at the top of the clip for its first
+3 seconds when headlines are on (`headline.enabled: true` in clipper.yaml, or
+`--headline on`). Write a curiosity hook, not a spoiler, and no clickbait lies
+("He quit on day one", not "He got fired and sued them"). Without it the title is used.
+
+With a cold open and/or a loop ending (only when those settings are on):
+
+```json
+  {"start": 1210.0, "end": 1248.5, "cold_open": [1231.2, 1235.0], "loop": true,
+   "title": "She quit on live TV", "score": 9,
+   "reason": "Best line is 21 s in but needs the setup: cold open on it; ending question loops into the opening",
+   "captions": ["...", "...", "..."]}
+```
+
 `start`/`end` are seconds in the video (convert `[1:02:03]` to 3723). `score` is 1-10.
 Titles are short (they become file names). Pick exactly N unless the video doesn't have N
 good moments; then pick fewer and say why.
 
 ## Step 3: render
 
-`CLI render "<folder>" --moments "<folder>/moments.json" [--reframe face|blur|split] [--campaign ..] [--facecam-box l,t,w,h] [--performance ..]`
+`CLI render "<folder>" --moments "<folder>/moments.json" [--reframe face|blur|split] [--aspect 9:16|4:5|1:1] [--no-burn] [--campaign ..] [--facecam-box l,t,w,h] [--performance ..]`
 
 Rendering takes roughly 10-40 s per clip; for more than ~6 clips run it in the background
 too. It prints `WARNING:` lines when it had to adjust a moment (too long, overlapping,
 banned word). If a moment was dropped and the user wanted N clips, pick a replacement,
 update moments.json and render again (finished clips are cached).
 
+Add `--headline on` when the user asks for a headline / title on the video.
+Zoom punch-ins on emphasised moments are on by default (`N punch-ins` in the log); add
+`--zoom-punch off` if the user wants no zooms.
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
-The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
+The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`), and
+`cold open +3.8s` / `loops` for clips with those. A `cold_open` or `loop` is dropped with a
+`WARNING:` when its setting is off, or when it doesn't fit (a cold open outside the clip,
+in its first 3 s, or not 2-6 s long; no sentence end followed by a pause near the end).
+Every clip also gets `clips/<name>.srt` (same timing as the burned captions, cuts included)
+for the platforms' own caption upload. Changing `--aspect` or `--no-burn` re-renders the
+clips; the cache knows about both.
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.
@@ -180,10 +219,38 @@ Keep it short:
 - clip count and the folder path (`clips-output/<name>/clips/`)
 - one line per clip: `01. Title (0:45) - why it's good`
 - any warnings that matter (fallbacks to blur, dropped clips, banned words)
+- if `--no-burn` was used: the captions are in the `.srt` next to each clip, to upload as
+  the platform's own captions
 - "Open `review.html` (double-click it) to watch every clip and copy the captions before
   posting. `post_queue.csv` has a suggested schedule for a scheduler like Postiz or Buffer."
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
   to several accounts.
+- one line: "To fix a clip yourself (move start/end, approve/reject, edit captions) and
+  re-render it, ask me to open the review editor."
+
+### Review editor (when the user wants to tweak clips)
+When the user asks to adjust, trim, approve/reject or re-caption clips themselves, start
+`CLI review "<folder>"` **in the background** (it is a small server that keeps running), wait
+for the `REVIEW_URL:` line in its output and give the user that link (it opens the browser by
+itself; add `--no-open` if they only want the link). It only listens on 127.0.0.1. Their edits
+land in `moments.json` (old version: `moments.prev.json`) and `edits.jsonl`, and the page's
+*Re-render changed clips* button re-renders with the same settings as the last render. Stop
+the background process when they say they're done. A moment with `"keep_times": true` (set by
+the editor) is rendered with exactly the times written, without snapping; remove that key if
+you change its times by hand and want them snapped again.
+
+## Analytics (which clips performed)
+Only when the user has exported analytics and asks what performed. They export the file
+themselves; never log in, scrape, open the platforms, or drive a browser.
+1. `CLI analytics import "<export file>" [--platform tiktok|youtube|instagram] [--root "<clips folder>"]`
+   (CSV, XLSX, YouTube's .zip, or TikTok's data-download JSON; default root `./clips-output`).
+2. Unmatched rows are printed with an ID and "maybe" candidates. If one candidate clearly fits
+   (same caption, posted after the clip was made), confirm with the user, then
+   `CLI analytics link <row-id> "<folder>/clips/<file>.mp4"`.
+3. `CLI analytics report`, then sum it up in a few lines: best and worst clips per platform and
+   the clearest correlations. If it says "not enough data", say so; don't draw conclusions.
+If a column isn't recognised, the error lists the file's columns: suggest an
+`analytics.columns` mapping in `./clipper.yaml` (see config.default.yaml).
 
 ## Campaigns
 If the user wants to save a campaign brief (required mentions, hashtags, banned words),
