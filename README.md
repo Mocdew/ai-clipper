@@ -383,6 +383,12 @@ python3 scripts/clipper_cli.py run "<url-or-file>" --clips 5 --ai openai    # ne
 density, with no AI (weights in `HEURISTIC_WEIGHTS` at the top of `scripts/clipper/select.py`).
 The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.model` or
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
+They pick like an editor would, in three steps: score a shortlist of candidates on a rubric
+(hook, stands alone, payoff, emotion, fits the brief), compare close calls head to head
+(asked in both orders, so the model's bias towards the first option doesn't count), then a
+critic tries to break each pick and fixes or replaces it. Every score and note is saved in
+`judged.json`. That's about 10-25 requests per video; `--selection oneshot` (or
+`ai.selection: oneshot`) uses the older single request per part of the transcript.
 Step by step: `prepare`, `transcript` (or `candidates` for long videos), `select`, `render`.
 See `clipper_cli.py --help`.
 

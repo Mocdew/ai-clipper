@@ -324,6 +324,12 @@ ai:
   # Any other OpenAI-compatible server (e.g. a local Ollama/LM Studio).
   base_url:
   temperature: 0.4
+  # How the LLM picks moments:
+  #   judge   = scores a shortlist of candidates with a rubric, compares close
+  #             ones head to head, then a critic checks the picks (more requests,
+  #             about 10-25 per video, better picks)
+  #   oneshot = one request per part of the transcript (the older, cheaper way)
+  selection: judge
 
 # ---------------------------------------------------------------------
 # Campaign (usually set by a ./campaigns/<name>.yaml file instead)

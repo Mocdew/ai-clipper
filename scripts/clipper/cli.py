@@ -38,6 +38,8 @@ def _cfg(a, folder: Path | None = None) -> dict:
         over["max_seconds"] = a.max_seconds
     if getattr(a, "language", None):
         over["language"] = a.language
+    if getattr(a, "selection", None):
+        over.setdefault("ai", {})["selection"] = a.selection
     if getattr(a, "aspect", None):
         over["aspect"] = a.aspect
     if getattr(a, "no_burn", False):
@@ -239,7 +241,15 @@ def _dim(text: str) -> str:
 
 
 def cmd_candidates(a) -> int:
-    from .select import SELECTION_RULES, candidate_record, generate_candidates, load_topics
+    from .select import (
+        JUDGE_RUBRIC,
+        candidate_record,
+        critic_questions,
+        generate_candidates,
+        judge_extras,
+        load_topics,
+        selection_rules,
+    )
     from .transcribe import all_words
     f = _folder(a.folder)
     log.set_folder(f)
@@ -270,8 +280,14 @@ def cmd_candidates(a) -> int:
     if camp.get("banned_words"):
         print("# BANNED WORDS: " + ", ".join(camp["banned_words"]))
     if a.rules:
-        print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
-            min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
+        rules = (selection_rules(cfg) + "\n" + JUDGE_RUBRIC.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"])
+                 + judge_extras(cfg) + "\n\nCRITIC QUESTIONS (ask them about each clip you pick)\n"
+                 + critic_questions(cfg))
+        from .taste import load, taste_section
+        taste = taste_section(load(cfg), cfg.get("niche"))
+        if taste:
+            rules += "\n\n" + taste
+        print("#\n" + "\n".join("# " + r for r in rules.splitlines()))
     print("# score = signal/keyword score relative to this list (a clue, not a verdict). CONTEXT lines are\n"
           f"# NOT in the clip ({a.context:g} s before, {a.after:g} s after): use them to judge whether it stands alone.")
     for r in recs:
@@ -371,7 +387,7 @@ def cmd_render(a) -> int:
 
 
 def cmd_select(a) -> int:
-    from .select import load_topics, pick_moments
+    from .select import load_topics, pick_moments, selection_style
     f = _folder(a.folder)
     log.set_folder(f)
     cfg = _cfg(a, f)
@@ -379,8 +395,13 @@ def cmd_select(a) -> int:
     mode = a.ai or (cfg.get("ai") or {}).get("provider") or "heuristic"
     trans = read_json(f / "transcript.json")
     loud = read_json(f / "loudness.json", {"peaks": []})
-    topics = load_topics(f, trans, cfg) if mode == "heuristic" else None
-    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"), topics=topics)
+    judge = mode != "heuristic" and selection_style(cfg) == "judge"
+    topics = load_topics(f, trans, cfg) if (mode == "heuristic" or judge) else None
+    report: dict = {}
+    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"), topics=topics,
+                           report=report)
+    if report:
+        write_json(f / "judged.json", report)
     out = f / "moments.json"
     write_json(out, moments)
     print(f"Wrote {len(moments)} moments to {out}")
@@ -388,7 +409,7 @@ def cmd_select(a) -> int:
 
 
 def cmd_run(a) -> int:
-    from .select import load_topics, pick_moments
+    from .select import load_topics, pick_moments, selection_style
     srcs = _sources(a.source)
     cfg = _cfg(a)
     n = a.clips or int(cfg.get("clips_per_video", 5))
@@ -408,9 +429,14 @@ def cmd_run(a) -> int:
             f = prepare_one(src, a, cfg, out)
             trans = read_json(f / "transcript.json")
             loud = read_json(f / "loudness.json", {"peaks": []})
-            moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode,
+            # One-shot LLM picks are over-asked (snapping drops some); judged picks are already clean.
+            oneshot = mode != "heuristic" and selection_style(cfg) == "oneshot"
+            report: dict = {}
+            moments = pick_moments(trans, loud, cfg, n * 2 if oneshot else n, mode,
                                    signals=read_json(f / "signals.json"),
-                                   topics=load_topics(f, trans, cfg) if mode == "heuristic" else None)
+                                   topics=None if oneshot else load_topics(f, trans, cfg), report=report)
+            if report:
+                write_json(f / "judged.json", report)
             write_json(f / "moments.json", moments)
             a.clips = n
             _finish_render(f, moments, cfg, a)
@@ -481,7 +507,8 @@ def cmd_bench(a) -> int:
     results = run_bench(cases, work, cfg, mode, a.k, moments_dir=mdir, force=a.force)
     out = results_path(work)
     write_json(out, results)
-    print(f"\nBENCHMARK ({mode}, k={a.k}, clip length {cfg['min_seconds']:g}-{cfg['max_seconds']:g}s)")
+    style = f", {results['settings']['selection']}" if results["settings"].get("selection") else ""
+    print(f"\nBENCHMARK ({mode}{style}, k={a.k}, clip length {cfg['min_seconds']:g}-{cfg['max_seconds']:g}s)")
     print(format_table(results))
     print("\nPicks:\n" + describe_picks(results))
     if old:
@@ -644,6 +671,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("select", help="pick moments without Claude (heuristic or external LLM)")
     p.add_argument("folder")
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
+    p.add_argument("--selection", choices=["judge", "oneshot"],
+                   help="LLM modes: judge (rubric + tie-breaks + critic, default) or oneshot")
     common(p)
     p.set_defaults(func=cmd_select)
 
@@ -660,6 +689,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start")
     p.add_argument("--end")
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
+    p.add_argument("--selection", choices=["judge", "oneshot"],
+                   help="LLM modes: judge (rubric + tie-breaks + critic, default) or oneshot")
     common(p)
     p.set_defaults(func=cmd_run)
 
@@ -683,6 +714,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--k", type=int, default=5, help="score the top k picks per case (default 5)")
     p.add_argument("--moments-dir", help="with --ai file: folder of <case>.json or <case>/moments.json")
     p.add_argument("--compare", help="an older results-*.json to show changes against")
+    p.add_argument("--selection", choices=["judge", "oneshot"], help="LLM modes: judge (default) or oneshot")
     common(p, clips=False)
     p.set_defaults(func=cmd_bench)
 
