@@ -37,6 +37,8 @@ Output a JSON array, best clip first:
 [{"start": 754.2, "end": 801.0, "title": "Short punchy title", "score": 9,
   "reason": "why this will hold attention", "captions": ["variant 1", "variant 2", "variant 3"]}]
 start/end are seconds in the video (decimals ok). score is 1-10.
+Optional "headline": up to 6 words shown on screen for the first seconds (when headlines
+are on): a curiosity hook, not a spoiler, no clickbait lies. Defaults to the title.
 To join parts of the video into one clip, add "segments": [[754.2, 770.0], [842.5, 861.0]]
 (up to 3, in time order); start/end are then the first segment's start and the last one's end."""
 
@@ -416,6 +418,9 @@ def _moment_record(m: dict, a: float, b: float, duration: float, text: str, bann
            "captions": caps[:3], "text": text, "banned_hits": hits}
     if segments:
         rec["segments"] = segments
+    headline = " ".join(str(m.get("headline") or "").split())
+    if headline:
+        rec["headline"] = headline
     if loop:
         rec["loop"] = True
     if hits:
@@ -769,6 +774,8 @@ def parse_llm_json(text: str) -> list[dict]:
               "reason": item.get("reason") or item.get("why") or "", "captions": caps}
         if segs:
             mo["segments"] = [list(x) for x in segs]
+        if item.get("headline"):
+            mo["headline"] = str(item["headline"])
         co = _parse_segments([item["cold_open"]]) if isinstance(item.get("cold_open"), (list, tuple, dict)) else None
         if co:
             mo["cold_open"] = list(co[0])

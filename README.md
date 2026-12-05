@@ -176,6 +176,30 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Hook headline
+
+Many shorts open with a few words at the top ("He quit on day one") to make people stay.
+Turn it on with `--headline on`, by asking Claude for a headline, or in `clipper.yaml`:
+
+```yaml
+headline:
+  enabled: true
+  seconds: 3.0          # how long it stays on screen
+  box_color: "#E11D48"  # white text on this box
+```
+
+Claude writes a short curiosity hook for each clip (the `headline` field in `moments.json`);
+without one, the clip's title is used. It is burned in with the captions (no extra render
+pass), wraps to at most 2 lines, and fades out. Font, size, colours and position are under
+`headline:` in `config.default.yaml`.
+
+### Zoom punch-ins
+
+Clips get a quick, smooth zoom-in (about 12%) when the speaker gets loud, raises their
+voice, says something strong ("never", "insane", a "!") or the room laughs or claps. At most
+one every 4 seconds, never in the first second, and in split mode only the facecam zooms.
+Turn them off with `--zoom-punch off` or `zoom_punch: off` in `clipper.yaml`.
+
 ### Cold opens and loop endings (optional)
 
 Two optional tricks, both off by default. Turn them on in `clipper.yaml`:
@@ -262,6 +286,7 @@ switches to **lite** mode automatically:
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)
+- No zoom punch-ins
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips
 are a little softer (cropped from 720p). `probe` and `check` say which mode is active. To

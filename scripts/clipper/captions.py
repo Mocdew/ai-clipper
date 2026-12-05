@@ -100,12 +100,64 @@ def group_lines(words: list[dict], per_line: int, pause: float) -> list[list[dic
     return lines
 
 
+def wrap_headline(text: str, max_chars: int) -> list[str]:
+    """Split a headline into at most 2 lines of about max_chars each, as even as possible.
+    A headline too long for 2 lines loses words from the end (and gets "…"). A single word
+    is never broken."""
+    words = (text or "").split()
+    limit = max(6, int(max_chars))
+    cut = False
+    while words:
+        if len(" ".join(words)) <= limit:
+            lines = [" ".join(words)]
+            break
+        pairs = [[" ".join(words[:i]), " ".join(words[i:])] for i in range(1, len(words))]
+        best = min(pairs, key=lambda ls: max(len(x) for x in ls), default=None)
+        room = limit - (1 if cut else 0)  # leave space for the "…"
+        if best and max(len(x) for x in best) <= room:
+            lines = best
+            break
+        if len(words) <= 2:
+            lines = best or [words[0]]
+            break
+        words = words[:-1]
+        cut = True
+    else:
+        return []
+    if cut:
+        lines[-1] = lines[-1].rstrip(",;:-–—") + "…"
+    return lines
+
+
+def headline_ass(text: str, seconds: float, dur: float, hst: dict, font_size: float | None = None,
+                 position_y: float | None = None, play_h: int = H) -> tuple[str, str]:
+    """(style line, dialogue line) for a headline shown at the top from 0 to `seconds`:
+    text on a solid box (BorderStyle 3), at most 2 lines, fading out at the end."""
+    upper = bool(hst.get("uppercase", False))
+    lines = [_clean(x, upper) for x in wrap_headline(text, int(hst.get("max_chars_per_line", 22)))]
+    size = int(round(font_size or hst.get("font_size", 66)))
+    pos_y = float(position_y if position_y is not None else hst.get("position_y", 0.12))
+    margin_v = int(round(max(0.0, min(0.9, pos_y)) * play_h))
+    txt_c = _ass_color(hst.get("text_color", "#FFFFFF"))
+    box_c = _ass_color(hst.get("box_color", "#E11D48"))
+    bold = -1 if hst.get("bold", True) else 0
+    style = (f"Style: Headline,{hst.get('font', 'Arial')},{size},{txt_c},{txt_c},{box_c},{box_c},{bold},0,0,0,"
+             f"100,100,0,0,3,{int(hst.get('box_padding', 18))},0,8,80,80,{margin_v},1\n")
+    end = min(float(seconds), dur)
+    if not lines or end <= 0.05:
+        return style, ""
+    fade = int(round(max(0.0, min(float(hst.get("fade_out", 0.3)), end)) * 1000))
+    event = f"Dialogue: 1,{_ts(0)},{_ts(end)},Headline,,0,0,0,,{{\\fad(0,{fade})}}" + r"\N".join(lines) + "\n"
+    return style, event
+
+
 def build_ass(words: list[dict], clip_start: float, clip_end: float, style: dict,
               font_size: float | None = None, position_y: float | None = None,
-              play_res: tuple[int, int] = (W, H)) -> str:
+              play_res: tuple[int, int] = (W, H), headline: tuple[str, str] | None = None) -> str:
     """words: absolute-time words; output events are relative to clip_start.
     play_res is the video size: the font size is in pixels of a 1080-wide frame, and
-    position_y is a share of the height, so captions sit at the same place on 4:5 and 1:1."""
+    position_y is a share of the height, so captions sit at the same place on 4:5 and 1:1.
+    headline: (style line, dialogue line) from headline_ass, added as a second style."""
     st = style or {}
     pw, ph = play_res
     size = int(round(font_size or st.get("font_size", 82)))
@@ -133,7 +185,7 @@ YCbCr Matrix: TV.709
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{font},{size},{base_c},{hi_c},{out_c},{back_c},{bold},0,0,0,100,100,0,0,{border_style},{st.get('outline', 7)},{st.get('shadow', 2)},2,60,60,{margin_v},1
-
+{headline[0] if headline else ""}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -172,7 +224,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     parts.append(tok)
             events.append((wa, wb, " ".join(parts)))
     body = "".join(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{txt}\n" for a, b, txt in events)
-    return header + body
+    return header + body + (headline[1] if headline else "")
 
 
 def write_ass(path: Path, *args, **kwargs) -> Path:

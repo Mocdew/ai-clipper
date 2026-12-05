@@ -609,6 +609,93 @@ def main() -> int:
         mid, tail = mean_db(folder / lp["file"], got / 2, 0.3), mean_db(folder / lp["file"], got - 0.06, 0.06)
         check(tail < mid - 4, f"loop clip fades out at the end ({tail:.1f} dB vs {mid:.1f} dB mid-clip)")
 
+    print("\n[19] hook headline overlay")
+    mp4 = folder / "moments_headline.json"
+    mp4.write_text(json.dumps([
+        {"start": 62.4, "end": 95.0, "title": "We made a million", "score": 9,
+         "headline": "Why nobody tells you the truth about money", "captions": ["a", "b", "c"]},
+        {"start": 10.0, "end": 41.0, "title": "Fired on day one", "score": 8, "captions": ["d", "e", "f"]},
+    ]), encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--headline", "on",
+             "--campaign", "acme"], base)
+    hc = {c["title"]: c for c in check_outputs(folder, 2, "headline")}
+    for title, want in (("We made a million", "Why nobody tells you the truth about money"),
+                        ("Fired on day one", "Fired on day one")):
+        c = hc.get(title)
+        check(bool(c) and c.get("headline") == want, f"headline in clips.json for '{title}' ({(c or {}).get('headline')})")
+        if not c:
+            continue
+        ass = (folder / "work" / (Path(c["file"]).stem + ".ass")).read_text(encoding="utf-8")
+        ev = _re.findall(r"^Dialogue: 1,0:00:00\.00,(\d+:\d+:\d+\.\d+),Headline,.*$", ass, _re.M)
+        check(len(ev) == 1 and ev[0] == "0:00:03.00", f"'{title}': one headline event ending at 3.0 s ({ev})")
+        check("Style: Headline," in ass and "Dialogue: 0," in ass, f"'{title}': headline + captions in one .ass")
+        got = float(probe(folder / c["file"])["format"]["duration"])
+        check(abs(got - c["duration"]) <= 0.15, f"'{title}': duration {got:.2f}s matches clips.json {c['duration']}s")
+    if hc.get("We made a million"):
+        frame(folder / hc["We made a million"]["file"], 1.0, shots / "headline.png")
+    check("Headline:" in (folder / "review.html").read_text(encoding="utf-8"), "review.html shows the headline")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
+    check(p.stdout.count("Rendering ") == 2, "turning the headline off re-renders (fingerprint follows the .ass)")
+
+    print("\n[20] zoom punch-ins (+ headline) in blur and split mode, on tightened and joined clips")
+    import numpy as _np
+    from clipper.config import load_config as _load_config
+    from clipper.punch import LENGTH, punches_for
+    from clipper.render import build_filter
+    sig_data = json.loads((folder / "signals.json").read_text(encoding="utf-8"))
+    cfg_auto = _load_config(base, overrides={"zoom_punch": "auto"})
+
+    def gray(video: Path, t: float) -> "_np.ndarray":
+        raw = subprocess.run([FF, "-v", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
+                              "-vf", "scale=270:480,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+        return _np.frombuffer(raw, _np.uint8).astype(float).reshape(480, 270)
+
+    words3 = [w for s_ in tr["segments"] for w in s_["words"]]
+    # Split mode zooms only the facecam pane: give it a detailed box (the default top-left
+    # of the test pattern is flat red) and compare just that pane (top 35% = 168 of 480 rows).
+    mode_args = {"blur": [], "split": ["--facecam-box", "0.30,0.25,0.40,0.45"]}
+    pane = {"blur": slice(0, 480), "split": slice(0, 168)}
+    for mode in ("blur", "split"):
+        p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, *mode_args[mode], "--zoom-punch", "auto",
+                 "--headline", "on", "--campaign", "acme"], base)
+        check("punch-in" in p.stdout, f"{mode}: render log mentions punch-ins")
+        pc = {c["title"]: c for c in check_outputs(folder, 2, f"punch {mode}")}
+        for c in pc.values():
+            ps = c.get("punches") or []
+            check(len(ps) >= 1, f"{mode} '{c['title']}': has punch-ins ({ps})")
+            check(all(b - a >= 4.0 - 1e-6 for a, b in zip(ps, ps[1:])) and all(1.0 <= x <= c["duration"] - LENGTH for x in ps),
+                  f"{mode} '{c['title']}': at most one per 4 s, none in the first second, all end in the clip")
+            keeps = [k for g in plan_keeps(words3, c, cfg_auto) for k in snap_keeps(g, 30)]
+            want = punches_for(words3, sig_data, keeps, kept_seconds(keeps), cfg_auto)
+            check(ps == want, f"{mode} '{c['title']}': punch times follow the tightened/joined timeline")
+            info = probe(folder / c["file"])
+            got = float(info["format"]["duration"])
+            check(abs(got - c["duration"]) <= 0.15, f"{mode} '{c['title']}': duration {got:.2f}s matches {c['duration']}s")
+            sd = {s_["codec_type"]: float(s_.get("duration") or got) for s_ in info["streams"]}
+            check(abs(sd.get("video", 0) - sd.get("audio", 0)) <= 0.1, f"{mode} '{c['title']}': audio/video lengths match")
+        tight_c = pc.get("Tight one")
+        if tight_c and tight_c.get("punches"):
+            pk = tight_c["punches"][0] + 0.5   # inside the hold
+            zoomed_peak, zoomed_early = gray(folder / tight_c["file"], pk), gray(folder / tight_c["file"], 0.5)
+            frame(folder / tight_c["file"], pk, shots / f"punch_{mode}.png")
+            frame(folder / tight_c["file"], max(0.5, tight_c["punches"][0] - 0.5), shots / f"punch_{mode}_before.png")
+            p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, *mode_args[mode], "--zoom-punch", "off",
+                     "--headline", "on", "--campaign", "acme"], base)
+            check(p.stdout.count("Rendering ") == 2, f"{mode}: turning punch-ins off re-renders (fingerprint)")
+            flat = folder / tight_c["file"]
+            d_peak = float(_np.abs(zoomed_peak - gray(flat, pk))[pane[mode]].mean())
+            d_early = float(_np.abs(zoomed_early - gray(flat, 0.5))[pane[mode]].mean())
+            check(d_peak > 3 * max(d_early, 0.5), f"{mode}: picture zoomed at the punch-in, unchanged before it "
+                                                  f"(diff {d_peak:.1f} vs {d_early:.1f})")
+    # Face mode falls back to blur on the test pattern, so run the face filtergraph directly.
+    fg = build_filter("face", 1920, 1080, cfg_auto, 1.02, "420", None, 30, punches=[1.2])
+    out_face = base / "punch face.mp4"
+    subprocess.run([FF, "-v", "error", "-y", "-ss", "10", "-i", str(vid), "-t", "4", "-filter_complex", fg,
+                    "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", str(out_face)], check=False)
+    fv = [s_ for s_ in probe(out_face)["streams"] if s_["codec_type"] == "video"] if out_face.exists() else []
+    check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
+          "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
+
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     for f in failures:

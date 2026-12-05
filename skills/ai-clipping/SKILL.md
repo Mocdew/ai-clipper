@@ -152,6 +152,11 @@ start and the last one's end:
    "captions": ["...", "...", "..."]}
 ```
 
+Optionally add `"headline"`: up to 6 words shown at the top of the clip for its first
+3 seconds when headlines are on (`headline.enabled: true` in clipper.yaml, or
+`--headline on`). Write a curiosity hook, not a spoiler, and no clickbait lies
+("He quit on day one", not "He got fired and sued them"). Without it the title is used.
+
 With a cold open and/or a loop ending (only when those settings are on):
 
 ```json
@@ -174,6 +179,9 @@ too. It prints `WARNING:` lines when it had to adjust a moment (too long, overla
 banned word). If a moment was dropped and the user wanted N clips, pick a replacement,
 update moments.json and render again (finished clips are cached).
 
+Add `--headline on` when the user asks for a headline / title on the video.
+Zoom punch-ins on emphasised moments are on by default (`N punch-ins` in the log); add
+`--zoom-punch off` if the user wants no zooms.
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
 The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`), and
 `cold open +3.8s` / `loops` for clips with those. A `cold_open` or `loop` is dropped with a
