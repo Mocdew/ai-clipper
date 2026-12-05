@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import taste
 from .select import MAX_SEGMENTS, _parse_segments, feature_mode, moment_spans, snap_moments, spans_overlap
 from .tighten import plan_keeps
 from .transcribe import all_words
@@ -44,10 +45,11 @@ PREVIEW_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", 
 MAX_BODY = 256 * 1024
 MAX_TRANSCRIPT_SPAN = 900.0
 
-# One JSON object per line in <folder>/edits.jsonl, appended each time a clip is saved.
-EDIT_LOG_VERSION = 1
+# One JSON object per line in <folder>/edits.jsonl, appended each time a clip is saved
+# (and to <data folder>/profile/edits.jsonl for the taste profile, see taste.py).
+EDIT_LOG_VERSION = 2
 EDIT_LOG_FORMAT = """\
-v           format version (1)
+v           format version (2; version 1 had no "features")
 time        UTC time of the save, ISO 8601
 event       "edit"
 video       {title, source} of the source video
@@ -61,7 +63,12 @@ changed     names of the fields this save changed (times, snap, cold_open, loop,
 approved    true (approved), false (rejected) or null (no decision yet)
 reject_reason  one of weak_hook, needs_context, boring, wrong_crop, other, or null
 note        free text from the user ("" when none)
-captions, headline   the current post captions and headline"""
+captions, headline   the current post captions and headline
+features    the clip after this save: duration (s, before tightening), parts, score, cold_open, loop,
+            words_per_second, first_line (its first sentence), hook_question, hook_number,
+            rubric (judge scores, when the moment has them), signals (signal-map features
+            averaged over the clip: applause, fast_speech, pitch_jump, animated, energy_hook,
+            motion, cuts, music; only when signals.json exists)"""
 
 
 class ApiError(Exception):
@@ -107,6 +114,7 @@ class ReviewApp:
         if not self.words:
             raise ClipperError("No transcript in this folder (transcript.json). Run prepare first.")
         self.moments = [moment_from_clip(c) for c in self.data["clips"]]
+        self.signals = read_json(self.folder / "signals.json")
         self.lock = threading.Lock()
         self.job = {"running": False, "done": False, "error": None, "warnings": [], "started": None,
                     "finished": None}
@@ -242,7 +250,7 @@ class ReviewApp:
                                  "higher-scored one.")
             self.moments[i] = m
             self._save_moments()
-            self._log_edit(i, before, m, changed)
+            self._log_edit(i, before, m, changed, rec)
             return {"ok": True, "changed": changed, "clip": self.clip_view(i), "warnings": warns}
 
     def api_render(self) -> dict:
@@ -358,7 +366,7 @@ class ReviewApp:
         write_json(tmp, self.moments)
         os.replace(tmp, mp)
 
-    def _log_edit(self, i: int, before: dict, m: dict, changed: list[str]) -> None:
+    def _log_edit(self, i: int, before: dict, m: dict, changed: list[str], rec: dict) -> None:
         def times(x):
             return {"start": x.get("start"), "end": x.get("end"), "segments": x.get("segments"),
                     "cold_open": x.get("cold_open"), "loop": bool(x.get("loop")),
@@ -370,9 +378,15 @@ class ReviewApp:
               "campaign": (self.cfg.get("campaign") or {}).get("name"),
               "original": m.get("original"), "before": times(before), "after": times(m), "changed": changed,
               "approved": m.get("approved"), "reject_reason": m.get("reject_reason"), "note": m.get("note") or "",
-              "captions": m.get("captions"), "headline": m.get("headline")}
+              "captions": m.get("captions"), "headline": m.get("headline"),
+              "features": taste.clip_features(rec, self.words, self.signals)}
         with open(self.folder / "edits.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        try:
+            if taste.record(ev, self.cfg):
+                taste.build(self.cfg)
+        except OSError as e:
+            log(f"Couldn't update the taste profile ({e}).")
 
     def _render(self, moments: list[dict]) -> dict:
         from .cli import _cfg, _finish_render

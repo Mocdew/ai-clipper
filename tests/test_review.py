@@ -63,12 +63,14 @@ class ReviewTestBase(unittest.TestCase):
         for c in data["clips"]:
             (self.dir / c["file"]).write_bytes(b"\0" * 5000)
         self.render.calls.clear()
+        os.environ["AI_CLIPPER_PROFILE_DIR"] = str(self.dir.parent / "profile")   # never the real profile
         self.cwd = os.getcwd()
         os.chdir(self.dir)   # no clipper.yaml here: plain defaults
         self.app = review.ReviewApp(self.dir, render_fn=self.render)
         self.app.cfg.update(CFG)
 
     def tearDown(self):
+        os.environ.pop("AI_CLIPPER_PROFILE_DIR", None)
         os.chdir(self.cwd)
         shutil.rmtree(self.dir.parent, ignore_errors=True)
 
@@ -124,7 +126,14 @@ class ApiTest(ReviewTestBase):
         ev = self.edits()
         self.assertEqual(len(ev), 1)
         e = ev[0]
-        self.assertEqual((e["v"], e["event"], e["clip"], e["changed"]), (1, "edit", 1, ["times"]))
+        self.assertEqual((e["v"], e["event"], e["clip"], e["changed"]), (2, "edit", 1, ["times"]))
+        f = e["features"]
+        self.assertAlmostEqual(f["duration"], round(c0["end"] - 5 - c0["start"], 2), places=1)
+        self.assertTrue(f["first_line"] and f["parts"] == 1 and f["words_per_second"] > 0)
+        # ...and the same event went to the (isolated) taste profile, which was rebuilt.
+        prof_dir = Path(os.environ["AI_CLIPPER_PROFILE_DIR"])
+        self.assertEqual(len((prof_dir / "edits.jsonl").read_text(encoding="utf-8").splitlines()), 1)
+        self.assertEqual(json.loads((prof_dir / "preferences.json").read_text(encoding="utf-8"))["clips_reviewed"], 1)
         self.assertEqual(e["before"]["end"], c0["end"])
         self.assertEqual(e["after"]["end"], round(c0["end"] - 5, 2))
         self.assertEqual(e["video"]["title"], "Test video")

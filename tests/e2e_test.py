@@ -16,6 +16,7 @@ import argparse
 import csv
 import datetime as _dt
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -214,6 +215,12 @@ def _review_server_checks(base: Path, folder: Path) -> None:
         check(st == 200 and "times" in (r or {}).get("changed", []), "moment edit saved")
         check((folder / "moments.prev.json").exists() and (folder / "edits.jsonl").exists(),
               "moments.prev.json + edits.jsonl written")
+        prof = Path(os.environ["AI_CLIPPER_PROFILE_DIR"])
+        last = json.loads((folder / "edits.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        check(last.get("v") == 2 and last.get("features", {}).get("first_line") and
+              "signals" in last.get("features", {}), "edit event has the clip features (incl. signals)")
+        check((prof / "edits.jsonl").exists() and (prof / "preferences.json").exists(),
+              "taste profile updated in the (isolated) data folder")
         st, _ = call("api/render", {})
         check(st == 202, "re-render started")
         status = {}
@@ -248,6 +255,11 @@ def _review_server_checks(base: Path, folder: Path) -> None:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
+    p = run(["profile", "--show"], base)
+    check("Reviewed clips: 1 (approved 1, rejected 0)" in p.stdout, "profile --show summarises the review edit")
+    p = run(["profile", "--reset"], base)
+    check("Deleted your taste profile" in p.stdout and not Path(os.environ["AI_CLIPPER_PROFILE_DIR"]).exists(),
+          "profile --reset deletes the profile")
 
 
 def main() -> int:
@@ -261,6 +273,8 @@ def main() -> int:
         shutil.rmtree(base)
     base.mkdir(parents=True)
     print(f"Work dir: {base}")
+    # The taste profile (learned from review edits) goes here, never into the real one.
+    os.environ["AI_CLIPPER_PROFILE_DIR"] = str(base / "taste profile")
     if a.lite:
         (base / "clipper.yaml").write_text("performance: lite\n", encoding="utf-8")
 
