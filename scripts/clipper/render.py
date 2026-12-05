@@ -1,4 +1,4 @@
-"""Reframe to 1080x1920 and encode each clip in one ffmpeg pass."""
+"""Reframe to 9:16 (or 4:5 / 1:1) and encode each clip in one ffmpeg pass."""
 from __future__ import annotations
 
 import hashlib
@@ -9,11 +9,27 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from .captions import write_ass
+from .captions import write_ass, write_srt
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
 from .util import ClipperError, _bin, log, need_ffmpeg, run_ffmpeg, slugify
 
-OUT_W, OUT_H = 1080, 1920
+OUT_W, OUT_H = 1080, 1920  # the default (9:16) output size
+
+# Output sizes for the `aspect` setting. Every one is 1080 wide.
+ASPECTS = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080)}
+
+
+def out_size(cfg: dict) -> tuple[int, int]:
+    """(width, height) of the rendered clips for cfg['aspect'] (9:16 when unset)."""
+    aspect = str(cfg.get("aspect") or "9:16")
+    if aspect not in ASPECTS:
+        raise ClipperError(f"aspect must be 9:16, 4:5 or 1:1 (got {aspect!r}).")
+    return ASPECTS[aspect]
+
+
+def face_crop_w(src_w: int, src_h: int, out_w: int = OUT_W, out_h: int = OUT_H) -> int:
+    """Width of the full-height crop that has the output's shape."""
+    return _even(min(src_w, src_h * out_w / out_h))
 
 
 def _even(x: float) -> int:
@@ -214,26 +230,29 @@ def join_filter(groups: list[list[tuple[float, float]]], fps: int) -> str:
 
 
 def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop_x_expr: str | None,
-                 ass_name: str | None, fps: int, src: str = "0:v") -> str:
+                 ass_name: str | None, fps: int, src: str = "0:v",
+                 out_w: int = OUT_W, out_h: int = OUT_H) -> str:
+    """The reframe + zoom + captions filtergraph, ending in [v] at out_w x out_h."""
     chains = []
     if mode == "face":
         crop_h = src_h
-        crop_w = _even(min(src_w, src_h * 9 / 16))
+        crop_w = face_crop_w(src_w, src_h, out_w, out_h)
         chains.append(f"[{src}]crop={crop_w}:{crop_h}:x={crop_x_expr or (src_w - crop_w) // 2}:y=0,"
-                      f"scale={OUT_W}:{OUT_H},setsar=1[base]")
+                      f"scale={out_w}:{out_h},setsar=1[base]")
     elif mode == "blur":
         strength = int(cfg.get("blur_strength", 25))
         chains.append(f"[{src}]split=2[bgsrc][fgsrc]")
-        chains.append(f"[bgsrc]scale={OUT_W // 4}:{OUT_H // 4}:force_original_aspect_ratio=increase,"
-                      f"crop={OUT_W // 4}:{OUT_H // 4},boxblur={max(1, strength // 4)}:2,"
-                      f"scale={OUT_W}:{OUT_H},setsar=1[bg]")
-        chains.append(f"[fgsrc]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease,setsar=1[fg]")
+        bw, bh = _even(out_w / 4), _even(out_h / 4)  # blur at quarter size (cheap)
+        chains.append(f"[bgsrc]scale={bw}:{bh}:force_original_aspect_ratio=increase,"
+                      f"crop={bw}:{bh},boxblur={max(1, strength // 4)}:2,"
+                      f"scale={out_w}:{out_h},setsar=1[bg]")
+        chains.append(f"[fgsrc]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,setsar=1[fg]")
         chains.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
     elif mode == "split":
         sp = cfg.get("split") or {}
         share = float(sp.get("facecam_share", 0.35))
-        top_h = _even(OUT_H * min(0.8, max(0.15, share)))
-        bot_h = OUT_H - top_h
+        top_h = _even(out_h * min(0.8, max(0.15, share)))
+        bot_h = out_h - top_h
 
         def box(b):
             l, t, w, h = [float(v) for v in b]
@@ -244,16 +263,16 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
         gw, gh, gx, gy = box(sp.get("gameplay_box", [0, 0, 1, 1]))
         chains.append(f"[{src}]split=2[cam][game]")
         chains.append(f"[cam]crop={fw}:{fh}:{fx}:{fy}[camc]")
-        chains.append(_fill("camc", OUT_W, top_h, "top"))
+        chains.append(_fill("camc", out_w, top_h, "top"))
         chains.append(f"[game]crop={gw}:{gh}:{gx}:{gy}[gamec]")
-        chains.append(_fill("gamec", OUT_W, bot_h, "bot"))
+        chains.append(_fill("gamec", out_w, bot_h, "bot"))
         chains.append("[top][bot]vstack=inputs=2[base]")
     else:
         raise ClipperError(f"Unknown reframe mode {mode}")
     last = "base"
     if zoom > 1.001:
-        zw, zh = _even(OUT_W * zoom), _even(OUT_H * zoom)
-        chains.append(f"[{last}]scale={zw}:{zh},crop={OUT_W}:{OUT_H}[zoomed]")
+        zw, zh = _even(out_w * zoom), _even(out_h * zoom)
+        chains.append(f"[{last}]scale={zw}:{zh},crop={out_w}:{out_h}[zoomed]")
         last = "zoomed"
     tail = f"[{last}]fps={fps},format=yuv420p"
     if ass_name:
@@ -284,6 +303,7 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "face": cfg.get("face") if mode == "face" else None,
         "blur_strength": cfg.get("blur_strength"),
         "zoom": round(zoom, 4),
+        "out": list(out_size(cfg)),
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
@@ -317,7 +337,9 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
     var = cfg.get("variation") or {}
     use_var = bool(var.get("enabled", True))
     mode_cfg = cfg.get("reframe", "face")
-    need_ffmpeg(captions=bool(cap_cfg.get("enabled", True)))
+    out_w, out_h = out_size(cfg)
+    burn = bool(cap_cfg.get("enabled", True)) and bool(cap_cfg.get("burn", True))
+    need_ffmpeg(captions=burn)
     encoder = None  # picked on the first clip that needs rendering
     results = []
     for i, m in enumerate(moments, 1):
@@ -335,11 +357,15 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         if use_var:
             size *= 1 + rng.uniform(-1, 1) * float(var.get("font_size_jitter", 0.08))
             pos_y += rng.uniform(-1, 1) * float(var.get("position_jitter", 0.03))
+        clip_words = remap_words(words, keeps)  # on the clip timeline: same for .ass and .srt
+        # Always written (cheap), for the platforms' own caption upload.
+        srt = write_srt(clips_dir / f"{name}.srt", clip_words, dur)
         ass_name = ass_text = None
-        if cap_cfg.get("enabled", True):
+        if burn:
             ass_name = f"{name}.ass"
-            ass_text = write_ass(work / ass_name, remap_words(words, keeps), 0.0, dur, cap_cfg,
-                                 font_size=size, position_y=pos_y).read_text(encoding="utf-8")
+            ass_text = write_ass(work / ass_name, clip_words, 0.0, dur, cap_cfg,
+                                 font_size=size, position_y=pos_y,
+                                 play_res=(out_w, out_h)).read_text(encoding="utf-8")
         fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
@@ -348,9 +374,10 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             log(f"[{i}/{len(moments)}] {out.name} exists with the same settings (cached)")
         else:
             mode, note, crop_expr = mode_cfg, "", None
-            if mode == "face" or (mode != "split" and src_w / max(1, src_h) <= 9 / 16 + 0.01):
-                if src_w / max(1, src_h) <= 9 / 16 + 0.01:
-                    mode, note = "blur", "source is already vertical"
+            narrow = src_w / max(1, src_h) <= out_w / out_h + 0.01  # nothing to crop sideways
+            if mode == "face" or (mode != "split" and narrow):
+                if narrow:
+                    mode, note = "blur", f"source is already {cfg.get('aspect') or '9:16'} or narrower"
                 else:
                     track = track_keeps(video, groups, src_w, src_h, cfg)
                     min_ratio = float((cfg.get("face") or {}).get("min_face_ratio", 0.3))
@@ -358,7 +385,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                         mode = "blur"
                         note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
                     else:
-                        crop_w = _even(min(src_w, src_h * 9 / 16))
+                        crop_w = face_crop_w(src_w, src_h, out_w, out_h)
                         crop_expr = face_crop_x_expr(track, src_w, crop_w, dur,
                                                      float((cfg.get("face") or {}).get("min_shot_seconds", 2.0)))
                         note = f"face tracked in {track['ratio']:.0%} of frames"
@@ -373,7 +400,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                     log(f"Encoding with the hardware encoder {encoder}")
             if len(keeps) == 1:
                 inputs = ["-ss", f"{keeps[0][0]:.3f}", "-i", video, "-t", f"{dur:.3f}"]
-                fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps)
+                fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps,
+                                  out_w=out_w, out_h=out_h)
                 amap = "0:a:0?"
             else:
                 # One input per segment (fast seek), then trim + join the kept pieces.
@@ -381,7 +409,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 for g in groups:
                     inputs += ["-ss", f"{g[0][0]:.3f}", "-t", f"{g[-1][1] - g[0][0] + 0.1:.3f}", "-i", video]
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
-                                                                   ass_name, fps, src="cv")
+                                                                   ass_name, fps, src="cv",
+                                                                   out_w=out_w, out_h=out_h)
                 amap = "[ca]"
 
             def encode(enc: str) -> None:
@@ -405,7 +434,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             sidecar.write_text(json.dumps({"fingerprint": fp, "reframe": mode, "reframe_note": note}),
                                encoding="utf-8")
             log.progress("render", 100.0 * i / len(moments), out.name)
-        results.append({**m, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
+        results.append({**m, "file": f"clips/{out.name}", "srt": f"clips/{srt.name}",
+                        "width": out_w, "height": out_h, "reframe": mode, "reframe_note": note,
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
                         "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})

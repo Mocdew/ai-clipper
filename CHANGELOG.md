@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Export formats: every clip gets `clips/<name>.srt` (built from the same remapped words as the
+  burned captions, so it stays in sync on tightened and joined clips; 1-2 lines, max 42
+  characters). New `aspect: "9:16" | "4:5" | "1:1"` setting and `--aspect` flag (1080x1920,
+  1080x1350, 1080x1080): face crop, blur, split, zoom and caption layout adapt, and the size is
+  part of the render cache key. New `captions.burn` setting and `--no-burn` flag render without
+  burned-in captions (the .srt is still written). `clips.json` and `review.html` show the size
+  and the .srt path.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to
