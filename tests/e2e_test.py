@@ -16,6 +16,7 @@ import argparse
 import csv
 import datetime as _dt
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -139,6 +140,88 @@ def check_outputs(folder: Path, n: int, label: str, size: tuple[int, int] = (108
 def frame(video: Path, t: float, out: Path) -> None:
     subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(t), "-i", str(video),
                     "-frames:v", "1", "-vf", "scale=360:640", str(out)], check=True)
+
+
+# A stand-in for yt-dlp (step 16): "downloads" by cutting the local test video with ffmpeg,
+# and logs each call, so the audio-first path runs end to end without the network.
+FAKE_YTDLP = """
+import json, os, subprocess
+
+from . import utils  # noqa: F401
+
+
+class YoutubeDL:
+    def __init__(self, opts):
+        self.opts = opts
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        return {"title": "Fake Long Talk", "duration": float(os.environ["FAKE_YTDLP_DURATION"]),
+                "id": "fake", "uploader": "tester"}
+
+    def download(self, urls):
+        rng = getattr(self.opts.get("download_ranges"), "ranges", None)
+        audio = self.opts["format"].startswith("ba")
+        with open(os.environ["FAKE_YTDLP_LOG"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({"audio": audio, "ranges": rng,
+                                "keyframes": bool(self.opts.get("force_keyframes_at_cuts"))}) + "\\n")
+        if rng and not audio and os.environ.get("FAKE_YTDLP_NO_RANGES"):
+            raise RuntimeError("ERROR: this site doesn't support downloading sections")
+        a, b = rng[0] if rng else (0.0, float("inf"))
+        out = self.opts["outtmpl"] % {"ext": "m4a" if audio else "mp4"}
+        cmd = [os.environ["FAKE_YTDLP_FFMPEG"], "-hide_banner", "-loglevel", "error", "-y",
+               "-ss", f"{a:.3f}", "-i", os.environ["FAKE_YTDLP_FILE"]]
+        if b != float("inf"):
+            cmd += ["-t", f"{b - a:.3f}"]
+        cmd += (["-vn", "-c:a", "aac"] if audio else
+                ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        subprocess.run(cmd + [out], check=True)
+"""
+FAKE_YTDLP_UTILS = """
+class _Ranges:
+    def __init__(self, ranges):
+        self.ranges = [tuple(r) for r in ranges]
+
+    def __call__(self, info, ydl):
+        for a, b in self.ranges:
+            yield {"start_time": a, "end_time": b}
+
+
+def download_range_func(chapters, ranges):
+    return _Ranges(ranges)
+"""
+
+
+def fake_ytdlp_env(base: Path, video: Path, log_file: Path, **extra) -> dict:
+    pkg = base / "fake yt-dlp" / "yt_dlp"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text(FAKE_YTDLP, encoding="utf-8")
+    (pkg / "utils.py").write_text(FAKE_YTDLP_UTILS, encoding="utf-8")
+    env = dict(os.environ)
+    env.update({"PYTHONPATH": str(pkg.parent), "FAKE_YTDLP_FILE": str(video), "FAKE_YTDLP_LOG": str(log_file),
+                "FAKE_YTDLP_FFMPEG": FF, "FAKE_YTDLP_DURATION": str(float(probe(video)["format"]["duration"]))})
+    env.update(extra)
+    return env
+
+
+def ytdlp_calls(log_file: Path) -> list[dict]:
+    if not log_file.exists():
+        return []
+    return [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def psnr(a: Path, b: Path) -> float:
+    """Average PSNR between two clips (inf when identical); misaligned frames score low."""
+    p = subprocess.run([FF, "-hide_banner", "-i", str(a), "-i", str(b), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    import re
+    m = re.search(r"average:(inf|[\d.]+)", p.stderr)
+    return float(m.group(1)) if m else 0.0
 
 
 def main() -> int:
@@ -695,6 +778,84 @@ def main() -> int:
     fv = [s_ for s_ in probe(out_face)["streams"] if s_["codec_type"] == "video"] if out_face.exists() else []
     check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
           "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
+
+    print("\n[21] audio-first download (fake yt-dlp cuts the local test video; no network)")
+    lmeta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    check(lmeta.get("video") == str(vid.resolve()) and lmeta.get("video_mode") != "deferred"
+          and not (folder / "sections").exists(), "local files are still used in place (no sections)")
+    from clipper.sections import merge_ranges, moment_spans
+    calls_log = base / "yt-dlp calls.jsonl"
+    env = fake_ytdlp_env(base, vid, calls_log)
+    url = "https://example.invalid/watch?v=fake"
+    yaml_path.write_text(yaml_before + "download: sections\n", encoding="utf-8")
+    deferred = base / "clips-output" / "fake link"
+    local = base / "clips-output" / "same video local"
+    for d in (deferred, local):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "transcript.json").write_text(json.dumps(fake_transcript()), encoding="utf-8")
+    p = run(["prepare", url, "--out", str(deferred), "--model", "tiny"], base, env=env)
+    dmeta = json.loads((deferred / "meta.json").read_text(encoding="utf-8")) if (deferred / "meta.json").exists() else {}
+    calls = ytdlp_calls(calls_log)
+    check(dmeta.get("video") is None and dmeta.get("video_mode") == "deferred" and Path(dmeta.get("audio") or "x").exists(),
+          f"prepare (link) kept only the audio (video_mode {dmeta.get('video_mode')})")
+    check(len(calls) == 1 and calls[0]["audio"] and not list(deferred.glob("source.*")), "prepare downloaded audio only")
+    dsig = json.loads((deferred / "signals.json").read_text(encoding="utf-8")) if (deferred / "signals.json").exists() else {}
+    check("audio-first" in str((dsig.get("skipped") or {}).get("scene_cuts")) and "speech_rate" in dsig.get("series", {}),
+          "signals: scene cuts skipped (no video yet), audio signals present")
+    check("skipped scene cuts" in (deferred / "run_log.txt").read_text(encoding="utf-8"), "scene-cut skip is logged")
+    run(["prepare", str(vid), "--out", str(local), "--model", "tiny"], base)
+
+    mp4 = base / "moments audio first.json"
+    mp4.write_text(json.dumps([
+        {"start": 100.0, "end": 125.0, "title": "Plain one", "score": 9, "captions": ["a", "b", "c"]},
+        {"start": 10.0, "end": 76.0, "segments": [[10.0, 22.0], [62.4, 76.0]], "title": "Joined parts",
+         "score": 8, "reason": "joined: setup + payoff", "captions": ["d", "e", "f"]},
+    ]), encoding="utf-8")
+    p = run(["render", str(deferred), "--moments", str(mp4), "--reframe", "face", "--no-variation"], base, env=env)
+    out_log = p.stdout + (deferred / "run_log.txt").read_text(encoding="utf-8")
+    dclips = {c["title"]: c for c in check_outputs(deferred, 2, "audio-first")}
+    snapped = json.loads((deferred / "moments_final.json").read_text(encoding="utf-8"))
+    want = merge_ranges(moment_spans(snapped), lo=0.0, hi=dmeta.get("window", [0, 180])[1])
+    sec_calls = [c for c in ytdlp_calls(calls_log) if not c["audio"]]
+    got = [tuple(r) for c in sec_calls for r in (c["ranges"] or [])]
+    check(len(want) >= 2 and got == [tuple(r) for r in want] and all(c["keyframes"] for c in sec_calls),
+          f"render downloaded only the needed sections {got} (want {want})")
+    check(sum(b - a for a, b in got) < 150 and "of video instead of 3 min" in out_log,
+          "render logs the saving (sections instead of the whole video)")
+    check(all(c["reframe"] == "blur" for c in dclips.values()) and "2 parts joined" in out_log,
+          "face tracking ran on the sections (no faces -> blur) and the joined clip rendered")
+    p = run(["render", str(local), "--moments", str(mp4), "--reframe", "face", "--no-variation"], base)
+    lclips = {c["title"]: c for c in check_outputs(local, 2, "local reference")}
+    for t in ("Plain one", "Joined parts"):
+        if t in dclips and t in lclips:
+            da, la = deferred / dclips[t]["file"], local / lclips[t]["file"]
+            dd, ld = float(probe(da)["format"]["duration"]), float(probe(la)["format"]["duration"])
+            q = psnr(da, la)
+            check(abs(dd - ld) <= 0.1 and q >= 30,
+                  f"{t}: clip from sections matches the clip from the full file ({dd:.2f}s vs {ld:.2f}s, PSNR {q:.1f})")
+            ass_d = (deferred / "work" / (Path(dclips[t]["file"]).stem + ".ass")).read_text(encoding="utf-8")
+            ass_l = (local / "work" / (Path(lclips[t]["file"]).stem + ".ass")).read_text(encoding="utf-8")
+            check(ass_d == ass_l, f"{t}: same caption timings as the local render")
+    if "Joined parts" in dclips:
+        frame(deferred / dclips["Joined parts"]["file"], 2.0, shots / "audio_first_joined.png")
+    n_before = len(ytdlp_calls(calls_log))
+    p = run(["render", str(deferred), "--moments", str(mp4), "--reframe", "face", "--no-variation"], base, env=env)
+    check(p.stdout.count("same settings (cached)") == 2 and len(ytdlp_calls(calls_log)) == n_before,
+          "second render: clips cached, nothing downloaded")
+    p = run(["frame", str(deferred), "--at", "2:40"], base, env=env)
+    new = ytdlp_calls(calls_log)[n_before:]
+    check((deferred / "frame_grid.jpg").exists() and len(new) == 1 and new[0]["ranges"][0][1] - new[0]["ranges"][0][0] < 10,
+          f"frame downloaded just a few seconds of video ({new[0]['ranges'] if new else None})")
+    # A site that can't download parts: fall back to the full video once.
+    shutil.rmtree(deferred / "sections")
+    env_nr = fake_ytdlp_env(base, vid, calls_log, FAKE_YTDLP_NO_RANGES="1")
+    p = run(["render", str(deferred), "--moments", str(mp4), "--reframe", "blur", "--no-variation", "--force"],
+            base, env=env_nr)
+    fmeta = json.loads((deferred / "meta.json").read_text(encoding="utf-8"))
+    check("Downloading the full video once" in p.stdout and fmeta.get("video_mode") == "full"
+          and Path(fmeta.get("video") or "x").exists(), "section failure -> full video downloaded once")
+    check_outputs(deferred, 2, "audio-first fallback")
+    yaml_path.write_text(yaml_before, encoding="utf-8")
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

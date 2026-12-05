@@ -265,7 +265,9 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
         for old in old_files:
             if old.stem not in names:
                 old.unlink()
-    rendered = render_clips(meta, clean, words, f, cfg, force=getattr(a, "force", False))
+    from .sections import moment_spans, video_source
+    source = video_source(f, meta, cfg, moment_spans(clean))  # audio-first: sections on first use
+    rendered = render_clips(meta, clean, words, f, cfg, force=getattr(a, "force", False), source=source)
     data = write_outputs(f, meta, rendered, cfg, warns)
     print(f"\nDONE: {len(rendered)} clips in {f / 'clips'}")
     for i, c in enumerate(rendered, 1):
@@ -380,8 +382,11 @@ def cmd_frame(a) -> int:
     f = _folder(a.folder)
     meta = read_json(f / "meta.json")
     t = parse_time(a.at) if a.at else (meta["window"][0] + meta["window"][1]) / 2
-    cap = cv2.VideoCapture(meta["video"])
-    cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+    from .sections import video_source
+    # Audio-first folders download a few seconds of video around t (cached in sections/).
+    path, off = video_source(f, meta, _cfg(a, f), [(t, t + 1)]).locate(t, t)
+    cap = cv2.VideoCapture(path)
+    cap.set(cv2.CAP_PROP_POS_MSEC, (t - off) * 1000)
     ok, img = cap.read()
     cap.release()
     if not ok:

@@ -15,13 +15,14 @@ def extract_wav(meta: dict, folder: Path, force: bool = False) -> Path:
     """audio.wav covers meta['window']; its t=0 is window[0] in the video."""
     out = folder / "audio.wav"
     stamp = folder / "audio.json"
-    want = {"video": meta["video"], "window": meta["window"]}
+    src = meta.get("audio") or meta["video"]  # audio-only download (deferred video) or the video
+    want = {"video": src, "window": meta["window"]}
     if out.exists() and not force and read_json(stamp) == want:
         log("Audio already extracted (cached)")
         return out
     a, b = meta["window"]
     log("Extracting audio (mono 16 kHz)...")
-    run_ffmpeg(["-ss", f"{a:.3f}", "-i", meta["video"], "-t", f"{b - a:.3f}", "-vn", "-ac", "1",
+    run_ffmpeg(["-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}", "-vn", "-ac", "1",
                 "-ar", str(SR), "-c:a", "pcm_s16le", str(out)], what="Audio extraction")
     write_json(stamp, want)
     return out

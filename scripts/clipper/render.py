@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .captions import headline_ass, write_ass, write_srt
 from . import punch as punch_mod
+from .sections import VideoSource
 from .select import LOOP_TAIL
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
 from .util import ClipperError, _bin, log, need_ffmpeg, read_json, run_ffmpeg, slugify
@@ -170,17 +171,21 @@ def face_crop_x_expr(track: dict, src_w: int, crop_w: int, dur: float, min_shot:
     return expr
 
 
-def track_keeps(video: str, groups: list[list[tuple[float, float]]], src_w: int, src_h: int, cfg: dict) -> dict:
+def track_keeps(video, groups: list[list[tuple[float, float]]], src_w: int, src_h: int, cfg: dict) -> dict:
     """face_track over each segment, with sample times moved onto the clip timeline
     (samples inside cut pieces are dropped). Groups may cover the same source time (a cold
-    open repeats a line), so each group is mapped on its own."""
+    open repeats a line), so each group is mapped on its own. `video` is a path or a
+    sections.VideoSource (audio-first downloads: each group is read from its own section)."""
+    source = video if isinstance(video, VideoSource) else VideoSource.full(str(video))
     keeps = [k for g in groups for k in g]
     if len(keeps) == 1:
-        return face_track(video, keeps[0][0], keeps[0][1], src_w, src_h, cfg)
+        path, off = source.locate(keeps[0][0], keeps[0][1])
+        return face_track(path, keeps[0][0] - off, keeps[0][1] - off, src_w, src_h, cfg)
     xs, weighted, total, offset = [], 0.0, 0.0, 0.0
     for g in groups:
         a, b = g[0][0], g[-1][1]
-        tr = face_track(video, a, b, src_w, src_h, cfg)
+        path, off = source.locate(a, b)
+        tr = face_track(path, a - off, b - off, src_w, src_h, cfg)
         weighted += tr["ratio"] * (b - a)
         total += b - a
         for t_rel, x in tr["xs"]:
@@ -311,8 +316,17 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
 RENDER_VERSION = 2
 
 
+def _source_id(meta: dict, cfg: dict) -> dict:
+    """The video a clip is cut from. Deferred (audio-first) folders are keyed by the link and
+    quality, since their section files and size are only known once downloaded."""
+    if meta.get("video_mode") == "deferred" and not meta.get("video"):
+        return {"video": "sections:" + str(meta.get("source")), "size": ["max", int(cfg.get("max_height") or 1080)]}
+    return {"video": meta.get("video"), "size": [meta.get("width"), meta.get("height")]}
+
+
 def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
-                       loop: bool = False, punches: list[float] | None = None) -> str:
+                       loop: bool = False, punches: list[float] | None = None,
+                       source_id: dict | None = None) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
     Captions (words, style, size, position) are covered by the .ass text itself.
@@ -321,7 +335,7 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
     vcfg = cfg.get("video") or {}
     key = {
         "v": RENDER_VERSION,
-        "video": meta.get("video"), "size": [meta.get("width"), meta.get("height")],
+        **(source_id or _source_id(meta, cfg)),
         # The kept pieces cover the start/end, joined segments and filler/pause cuts.
         "keeps": [[round(float(a), 3), round(float(b), 3)] for a, b in keeps],
         "reframe": mode,
@@ -355,9 +369,11 @@ def _cached_render(out: Path, sidecar: Path, fp: str) -> dict | None:
 
 # ----------------------------------------------------------------------- main
 def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Path, cfg: dict,
-                 force: bool = False) -> list[dict]:
-    video = meta["video"]
-    src_w, src_h = int(meta.get("width") or 1920), int(meta.get("height") or 1080)
+                 force: bool = False, source: VideoSource | None = None) -> list[dict]:
+    """`source` maps video time to files (audio-first section downloads); default: meta["video"]."""
+    if source is None:
+        source = VideoSource.full(meta["video"], (meta.get("width"), meta.get("height")))
+    fp_source = _source_id(meta, cfg)  # before sections are fetched (they fill in meta's size)
     clips_dir = folder / "clips"
     work = folder / "work"
     clips_dir.mkdir(parents=True, exist_ok=True)
@@ -421,7 +437,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                                  font_size=size, position_y=pos_y, play_res=(out_w, out_h),
                                  headline=head).read_text(encoding="utf-8")
         punches = punch_mod.punches_for(words, signals, keeps, dur, cfg)
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop, punches=punches)
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop, punches=punches, source_id=fp_source)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
         if cached:
@@ -429,12 +445,13 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             log(f"[{i}/{len(moments)}] {out.name} exists with the same settings (cached)")
         else:
             mode, note, crop_expr = mode_cfg, "", None
+            src_w, src_h = source.size()  # downloads the needed sections the first time
             narrow = src_w / max(1, src_h) <= out_w / out_h + 0.01  # nothing to crop sideways
             if mode == "face" or (mode != "split" and narrow):
                 if narrow:
                     mode, note = "blur", f"source is already {cfg.get('aspect') or '9:16'} or narrower"
                 else:
-                    track = track_keeps(video, groups, src_w, src_h, cfg)
+                    track = track_keeps(source, groups, src_w, src_h, cfg)
                     min_ratio = float((cfg.get("face") or {}).get("min_face_ratio", 0.3))
                     if track["ratio"] < min_ratio:
                         mode = "blur"
@@ -457,7 +474,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 if encoder != "libx264":
                     log(f"Encoding with the hardware encoder {encoder}")
             if len(keeps) == 1:
-                inputs = ["-ss", f"{keeps[0][0]:.3f}", "-i", video, "-t", f"{dur:.3f}"]
+                video, off = source.locate(keeps[0][0], keeps[0][1])
+                inputs = ["-ss", f"{keeps[0][0] - off:.3f}", "-i", video, "-t", f"{dur:.3f}"]
                 fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps,
                                   out_w=out_w, out_h=out_h, punches=punches)
                 amap = "0:a:0?"
@@ -465,7 +483,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 # One input per segment (fast seek), then trim + join the kept pieces.
                 inputs = []
                 for g in groups:
-                    inputs += ["-ss", f"{g[0][0]:.3f}", "-t", f"{g[-1][1] - g[0][0] + 0.1:.3f}", "-i", video]
+                    video, off = source.locate(g[0][0], g[-1][1])
+                    inputs += ["-ss", f"{g[0][0] - off:.3f}", "-t", f"{g[-1][1] - g[0][0] + 0.1:.3f}", "-i", video]
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
                                                                    ass_name, fps, src="cv",
                                                                    out_w=out_w, out_h=out_h, punches=punches)
