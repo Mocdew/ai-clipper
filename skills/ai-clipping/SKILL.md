@@ -54,6 +54,7 @@ From the user's request (or `$ARGUMENTS` when invoked as a command) work out:
 | facecam box | config | "facecam is top right" -> see Split mode below |
 | aspect | `9:16` (1080x1920) | "for the Instagram feed", "4:5", "portrait post" -> `--aspect 4:5` (1080x1350); "square", "1:1", "LinkedIn" -> `--aspect 1:1` (1080x1080) |
 | burned captions | on | "no captions on the video", "I'll add captions in TikTok", "clean video" -> `--no-burn` (the .srt is still written) |
+| accounts | config `accounts` (none) | "for my 3 accounts main, alt, clips2", "versions for each account" -> `--account main --account alt --account clips2` |
 
 If no source was given, ask for it. Otherwise don't ask questions: choose sensible
 defaults and say what you chose.
@@ -191,6 +192,12 @@ Every clip also gets `clips/<name>.srt` (same timing as the burned captions, cut
 for the platforms' own caption upload. Changing `--aspect` or `--no-burn` re-renders the
 clips; the cache knows about both.
 
+**Several accounts:** if the user posts to more than one account, pass `--account <name>`
+once per account. Every clip is rendered once per account into `clips/<account>/`, each a
+slightly different file (zoom, captions, colour, start/end); rendering takes that many times
+longer. `post_queue.csv` has an `account` column and `review.html` groups by account. Never
+suggest posting one file to several accounts.
+
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.
 If the user doesn't know them: run `CLI frame "<folder>" --at <time>`, then open the saved
@@ -209,7 +216,7 @@ Keep it short:
 - "Open `review.html` (double-click it) to watch every clip and copy the captions before
   posting. `post_queue.csv` has a suggested schedule for a scheduler like Postiz or Buffer."
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
-  to several accounts.
+  to several accounts (with `--account`, post each account's folder only to that account).
 
 ## Analytics (which clips performed)
 Only when the user has exported analytics and asks what performed. They export the file

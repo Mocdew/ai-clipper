@@ -225,6 +225,21 @@ variation:
   font_size_jitter: 0.08    # up to +/- 8% caption size
   position_jitter: 0.03     # up to +/- 3% of the height
   zoom_max: 1.04            # random zoom between 1.00 and this
+  # Only for per-account versions (accounts, below):
+  color_jitter: 0.02        # up to +/- 2% colour, brightness and saturation
+  trim_jitter: 0.2          # start/end move up to +/- 0.2 s (never into a word)
+
+# ---------------------------------------------------------------------
+# Per-account versions
+# ---------------------------------------------------------------------
+# Posting the same file to several accounts gets flagged as spam. List your
+# accounts here (or use "render --account a --account b") and every clip is
+# rendered once per account into clips/<account>/, each version slightly
+# different: zoom, caption size/position, caption variant, hashtag order,
+# a tiny colour shift and the start/end. Never mirrored (it would flip text).
+# post_queue.csv gets an "account" column and review.html groups by account.
+# Example: accounts: [main, clips_daily, "@best.moments"]
+accounts: []
 
 # ---------------------------------------------------------------------
 # Video encoding

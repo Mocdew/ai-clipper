@@ -6,8 +6,8 @@
 Creates a 3-minute synthetic video (test pattern + tone with a loud section), a fake
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
 three reframe modes, heuristic mode, batch mode, the LLM JSON parser, the
-selection benchmark on its synthetic cases, tighter/joined clips, and the 4:5 / 1:1
-sizes, .srt files and --no-burn.
+selection benchmark on its synthetic cases, tighter/joined clips, the 4:5 / 1:1
+sizes, .srt files, --no-burn and per-account versions.
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
@@ -695,6 +695,49 @@ def main() -> int:
     fv = [s_ for s_ in probe(out_face)["streams"] if s_["codec_type"] == "video"] if out_face.exists() else []
     check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
           "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
+
+    print("\n[21] per-account versions (two accounts -> different, valid files)")
+    import hashlib
+    mpa = folder / "moments_accounts.json"
+    mpa.write_text(json.dumps([moments[0], moments[1]]), encoding="utf-8")
+    acct_args = ["render", str(folder), "--moments", str(mpa), "--reframe", "blur", "--campaign", "acme",
+                 "--account", "Main Page", "--account", "@alt.clips"]
+    p = run(acct_args, base)
+    dirs = {"Main Page": folder / "clips" / "main-page", "@alt.clips": folder / "clips" / "alt-clips"}
+    files = {acct: sorted(d.glob("*.mp4")) for acct, d in dirs.items()}
+    check(all(len(fs) == 2 for fs in files.values()), f"2 clips per account folder ({ {k: len(v) for k, v in files.items()} })")
+    check(not list((folder / "clips").glob("*.mp4")), "no stale clips left directly in clips/")
+    for acct, fs in files.items():
+        for fpath in fs:
+            check_clip(fpath, f"account {acct}")
+            dec = subprocess.run([FF, "-hide_banner", "-v", "error", "-i", str(fpath), "-f", "null", "-"],
+                                 capture_output=True, text=True)
+            check(dec.returncode == 0 and not dec.stderr.strip(), f"account {acct}: {fpath.name} decodes cleanly")
+    sha = lambda pth: hashlib.sha256(pth.read_bytes()).hexdigest()  # noqa: E731
+    for fa, fb in zip(*files.values()):
+        check(fa.name == fb.name and sha(fa) != sha(fb), f"{fa.name}: the two accounts' files differ (sha256)")
+    srts = {acct: sorted(d.glob("*.srt")) for acct, d in dirs.items()}
+    check(all(len(s_) == 2 for s_ in srts.values()), "each account folder has its 2 .srt files")
+    rows = list(csv.DictReader(open(folder / "post_queue.csv", encoding="utf-8-sig")))
+    for r in rows:  # post_queue.csv escapes cells that start with @ (formula guard)
+        r["account"] = r["account"][1:] if r["account"].startswith("'") else r["account"]
+    check(len(rows) == 12 and {r["account"] for r in rows} == set(dirs), "post_queue.csv: 2 clips x 3 platforms per account")
+    check(all(r["account"] in dirs and (folder / r["file"]).exists()
+              and r["file"].startswith(f"clips/{dirs[r['account']].name}/") for r in rows),
+          "post_queue.csv: every row points at its own account's file")
+    caps = [r["caption"] + r["mentions_hashtags"] for r in rows]
+    check(len(set(caps)) == len(caps), "accounts: no two posts read the same")
+    hp = _HTMLCheck()
+    hp.feed((folder / "review.html").read_text(encoding="utf-8"))
+    cj = json.loads((folder / "clips.json").read_text(encoding="utf-8"))
+    check(hp.json_ok and hp.videos == 4 and cj.get("accounts") == list(dirs), "review.html/clips.json list 4 clips by account")
+    fps_ = [c.get("account") for c in cj["clips"]]
+    check(fps_ == ["Main Page", "Main Page", "@alt.clips", "@alt.clips"], f"clips grouped by account ({fps_})")
+    p = run(acct_args, base)
+    check(p.stdout.count("same settings (cached)") == 4 and "Rendering " not in p.stdout,
+          "same accounts again -> all 4 clips cached")
+    frame(files["Main Page"][0], t_word, shots / "account_main.png")
+    frame(files["@alt.clips"][0], t_word, shots / "account_alt.png")
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

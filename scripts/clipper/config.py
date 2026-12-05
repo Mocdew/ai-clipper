@@ -14,7 +14,8 @@ DEFAULT_CONFIG = PLUGIN_ROOT / "config.default.yaml"
 
 # Campaign-file keys that override top-level settings.
 CAMPAIGN_TOP_LEVEL = {"min_seconds", "max_seconds", "reframe", "clips_per_video", "niche",
-                      "language", "split", "captions", "variation", "schedule", "aspect"}
+                      "language", "split", "captions", "variation", "schedule", "aspect",
+                      "accounts"}
 ASPECTS = ("9:16", "4:5", "1:1")
 CAMPAIGN_FIELDS = {"name", "brief", "required_mentions", "required_hashtags", "extra_hashtags",
                    "banned_words", "notes"}

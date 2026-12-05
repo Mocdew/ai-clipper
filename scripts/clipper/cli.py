@@ -44,6 +44,8 @@ def _cfg(a, folder: Path | None = None) -> dict:
         over.setdefault("captions", {})["burn"] = False
     if getattr(a, "no_variation", False):
         over["variation"] = {"enabled": False}
+    if getattr(a, "account", None):
+        over["accounts"] = list(a.account)
     if getattr(a, "headline", None):
         over["headline"] = {"enabled": a.headline == "on"}
     if getattr(a, "zoom_punch", None):
@@ -230,6 +232,7 @@ def cmd_transcript(a) -> int:
 
 
 def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[str] | None = None) -> dict:
+    from .accounts import account_dir, account_list
     from .outputs import write_outputs
     from .render import render_clips
     from .select import snap_moments
@@ -239,9 +242,13 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     if not trans:
         raise ClipperError("No transcript.json in the folder. Run prepare first.")
     words = all_words(trans)
+    accounts = account_list(cfg)
     n = getattr(a, "clips", None)
     clean, warns = snap_moments(moments, words, cfg, meta["window"], n=n)
     warns = (extra_warn or []) + warns
+    if len(accounts) > 1 and not (cfg.get("variation") or {}).get("enabled", True):
+        warns.append("Variation is off, so every account gets an identical file. Don't post them to "
+                     "several accounts, or render again without --no-variation.")
     for w in warns:
         log("WARNING: " + w)
     if not clean:
@@ -254,21 +261,28 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
                 + (", loops" if m.get("loop") else "")
             print(f"{when} ({m['duration']:.0f}s{extra}) {m['score']} {m['title']}")
         return {"clips": clean}
-    old_files = [p for ext in ("*.mp4", "*.srt") for p in (f / "clips").glob(ext)] if (f / "clips").exists() else []
-    if getattr(a, "force", False):
-        for old in old_files:
-            old.unlink()
-    else:
-        # Drop stale numbered clips (and their .srt) from an earlier render with different picks.
-        from .util import slugify
-        names = {f"{i:02d}_{slugify(m['title'], 40)}" for i, m in enumerate(clean, 1)}
-        for old in old_files:
-            if old.stem not in names:
+    # Drop stale numbered clips (and their .srt) from an earlier render with different picks
+    # (all of them with --force). With accounts, clips/ itself holds none; other accounts'
+    # folders stay.
+    from .util import slugify
+    names = {f"{i:02d}_{slugify(m['title'], 40)}" for i, m in enumerate(clean, 1)}
+    for d in [f / "clips"] + [f / "clips" / account_dir(x) for x in accounts]:
+        keep = set() if (accounts and d == f / "clips") or getattr(a, "force", False) else names
+        for old in [p for ext in ("*.mp4", "*.srt") for p in d.glob(ext)] if d.exists() else []:
+            if old.stem not in keep:
                 old.unlink()
-    rendered = render_clips(meta, clean, words, f, cfg, force=getattr(a, "force", False))
+    rendered = []
+    for acct in accounts or [None]:
+        if acct:
+            log(f"--- account '{acct}': clips/{account_dir(acct)}/ ---")
+        rendered += render_clips(meta, clean, words, f, cfg, force=getattr(a, "force", False), account=acct)
     data = write_outputs(f, meta, rendered, cfg, warns)
-    print(f"\nDONE: {len(rendered)} clips in {f / 'clips'}")
-    for i, c in enumerate(rendered, 1):
+    where = f"{len(accounts)} account folders in {f / 'clips'}" if accounts else str(f / "clips")
+    print(f"\nDONE: {len(rendered)} clips in {where}")
+    for k, c in enumerate(rendered):
+        i = k % len(clean) + 1
+        if accounts and i == 1:
+            print(f"  [{c['account']}] clips/{account_dir(c['account'])}/")
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
         tight = f", tightened -{c['tightened_seconds']:.1f}s" if c.get("tightened_seconds", 0) >= 0.05 else ""
         tight += f", cold open +{c['cold_open_seconds']:.1f}s" if c.get("cold_open_seconds") else ""
@@ -526,6 +540,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("folder")
     p.add_argument("--moments", help="moments JSON file (default <folder>/moments.json)")
     p.add_argument("--dry-run", action="store_true", help="only show the snapped times")
+    p.add_argument("--account", action="append", metavar="NAME",
+                   help="render a separate, slightly different version for this account (repeat it)")
     common(p)
     p.set_defaults(func=cmd_render)
 
@@ -535,6 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start")
     p.add_argument("--end")
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
+    p.add_argument("--account", action="append", metavar="NAME",
+                   help="render a separate, slightly different version for this account (repeat it)")
     common(p)
     p.set_defaults(func=cmd_run)
 
