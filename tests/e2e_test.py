@@ -515,11 +515,15 @@ def main() -> int:
     def gray(video: Path, t: float) -> "_np.ndarray":
         raw = subprocess.run([FF, "-v", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
                               "-vf", "scale=270:480,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
-        return _np.frombuffer(raw, _np.uint8).astype(float)
+        return _np.frombuffer(raw, _np.uint8).astype(float).reshape(480, 270)
 
     words3 = [w for s_ in tr["segments"] for w in s_["words"]]
+    # Split mode zooms only the facecam pane: give it a detailed box (the default top-left
+    # of the test pattern is flat red) and compare just that pane (top 35% = 168 of 480 rows).
+    mode_args = {"blur": [], "split": ["--facecam-box", "0.30,0.25,0.40,0.45"]}
+    pane = {"blur": slice(0, 480), "split": slice(0, 168)}
     for mode in ("blur", "split"):
-        p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, "--zoom-punch", "auto",
+        p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, *mode_args[mode], "--zoom-punch", "auto",
                  "--headline", "on", "--campaign", "acme"], base)
         check("punch-in" in p.stdout, f"{mode}: render log mentions punch-ins")
         pc = {c["title"]: c for c in check_outputs(folder, 2, f"punch {mode}")}
@@ -542,12 +546,12 @@ def main() -> int:
             zoomed_peak, zoomed_early = gray(folder / tight_c["file"], pk), gray(folder / tight_c["file"], 0.5)
             frame(folder / tight_c["file"], pk, shots / f"punch_{mode}.png")
             frame(folder / tight_c["file"], max(0.5, tight_c["punches"][0] - 0.5), shots / f"punch_{mode}_before.png")
-            p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, "--zoom-punch", "off",
+            p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, *mode_args[mode], "--zoom-punch", "off",
                      "--headline", "on", "--campaign", "acme"], base)
             check(p.stdout.count("Rendering ") == 2, f"{mode}: turning punch-ins off re-renders (fingerprint)")
             flat = folder / tight_c["file"]
-            d_peak = float(_np.abs(zoomed_peak - gray(flat, pk)).mean())
-            d_early = float(_np.abs(zoomed_early - gray(flat, 0.5)).mean())
+            d_peak = float(_np.abs(zoomed_peak - gray(flat, pk))[pane[mode]].mean())
+            d_early = float(_np.abs(zoomed_early - gray(flat, 0.5))[pane[mode]].mean())
             check(d_peak > 3 * max(d_early, 0.5), f"{mode}: picture zoomed at the punch-in, unchanged before it "
                                                   f"(diff {d_peak:.1f} vs {d_early:.1f})")
     # Face mode falls back to blur on the test pattern, so run the face filtergraph directly.
