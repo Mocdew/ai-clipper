@@ -356,6 +356,8 @@ def _keep_cold_open(m: dict, rec: dict, words: list[dict], cold_on: bool, ignore
             rec["duration"] = round(rec["duration"] + b - a, 2)
             return
     _add_cold_open(m, rec, words, cold_on, ignored, k, warnings)
+
+
 def _truthy(v) -> bool:
     return v is True or str(v).strip().lower() in ("true", "yes", "1", "on")
 
