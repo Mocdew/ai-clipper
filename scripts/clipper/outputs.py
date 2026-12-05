@@ -64,7 +64,9 @@ def schedule_times(n: int, cfg: dict) -> list[str]:
 
 def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnings: list[str]) -> dict:
     platforms = (cfg.get("schedule") or {}).get("platforms") or ["tiktok", "instagram", "youtube"]
-    times = schedule_times(len(clips), cfg)
+    # Clips rejected in the review page stay in clips.json but get no posts or post time.
+    posting = [c for c in clips if c.get("approved") is not False]
+    times = dict(zip(map(id, posting), schedule_times(len(posting), cfg)))
     rows = []
     for i, c in enumerate(clips):
         rng = random.Random(f"{c['file']}-tags")
@@ -74,9 +76,11 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
             tag_text, required = tags_for(i, platform, cfg, rng)
             post = {"platform": platform, "caption": cap, "tags": tag_text}
             c["posts"].append(post)
+            if id(c) not in times:
+                continue
             rows.append({"file": c["file"], "title": c["title"], "caption": cap,
                          "mentions_hashtags": tag_text, "platform": platform,
-                         "suggested_post_time": times[i]})
+                         "suggested_post_time": times[id(c)]})
         c["required_tags"] = required if platforms else []
     with open(folder / "post_queue.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=["file", "title", "caption", "mentions_hashtags", "platform",
@@ -85,7 +89,7 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
         w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in rows)
 
     lines = [f"Clipsmith captions - {meta.get('title', '')}", "=" * 60, ""]
-    for c in clips:
+    for c in posting:
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
         lines += [f"{c['file']}  |  {c['title']}  |  score {c['score']}  |  {when}", ""]
         for p in c["posts"]:

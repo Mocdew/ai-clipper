@@ -304,6 +304,60 @@ def _snap_segments(segs, words, lo, hi, max_s, k, warnings) -> list[tuple[int, i
     return out
 
 
+# Fields the review page (`review` command) adds to a moment; carried through to clips.json.
+# (headline, cold_open and loop are moment fields of their own, handled below.)
+REVIEW_KEYS = ("approved", "reject_reason", "note", "keep_times", "original")
+
+
+def _exact_moment(m: dict, s: float, e: float, words: list[dict], lo: float, hi: float, cfg: dict,
+                  k: int, banned: list[str], warnings: list[str], loop: bool = False) -> dict | None:
+    """A moment whose times the user set by hand in the review page ("keep_times": true):
+    no snapping to sentences, only kept inside the video and joined parts tidied up. Its
+    cold_open is kept as it is when it still lies inside the clip (see _keep_cold_open)."""
+    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+    raw = _parse_segments(m.get("segments")) or [(s, e)]
+    spans: list[list[float]] = []
+    for a, b in sorted((max(a, lo), min(b, hi)) for a, b in raw):
+        if b - a < (MIN_SEGMENT_SECONDS if len(raw) > 1 else 2.0):
+            continue
+        if spans and a <= spans[-1][1] + 0.05:
+            spans[-1][1] = max(spans[-1][1], b)   # overlapping parts become one
+        else:
+            spans.append([a, b])
+    if not spans:
+        warnings.append(f"Moment {k + 1} ({fmt_time(s)}) is too short or outside the video; skipped.")
+        return None
+    if len(spans) > MAX_SEGMENTS:
+        warnings.append(f"Moment {k + 1} has {len(spans)} segments; only the first {MAX_SEGMENTS} are used.")
+        spans = spans[:MAX_SEGMENTS]
+    total = sum(b - a for a, b in spans)
+    if not min_s <= total <= max_s:
+        warnings.append(f"Moment {k + 1} ({fmt_time(spans[0][0])}) is {total:.0f}s (allowed {min_s:.0f}-"
+                        f"{max_s:.0f}s); kept as you set it.")
+    text = " … ".join(" ".join(w["word"] for w in words if a <= (w["start"] + w["end"]) / 2 <= b)
+                      for a, b in spans)
+    segs = [[round(a, 2), round(b, 2)] for a, b in spans] if len(spans) > 1 else None
+    return _moment_record(m, spans[0][0], spans[-1][1], total, text, banned, warnings, segments=segs, loop=loop)
+
+
+def _keep_cold_open(m: dict, rec: dict, words: list[dict], cold_on: bool, ignored: dict, k: int,
+                    warnings: list[str]) -> None:
+    """Cold open of an exact-times moment: used as it is when it is 2-6 s inside one part of
+    the clip (it was snapped when first rendered, so re-rendering stays cached), snapped
+    again otherwise."""
+    raw = _parse_segments([m["cold_open"]]) if isinstance(m.get("cold_open"), (list, tuple, dict)) else None
+    if raw and cold_on:
+        a, b = raw[0]
+        spans = moment_spans(rec)
+        pos = next((i for i, (x, y) in enumerate(spans) if x - 0.01 <= a and b <= y + 0.01), None)
+        offset = sum(y - x for x, y in spans[:pos]) + a - spans[pos][0] if pos is not None else -1
+        if COLD_OPEN_MIN - 0.01 <= b - a <= COLD_OPEN_MAX + 0.01 and offset >= COLD_OPEN_MIN_OFFSET:
+            rec["cold_open"] = [round(a, 2), round(b, 2)]
+            rec["duration"] = round(rec["duration"] + b - a, 2)
+            return
+    _add_cold_open(m, rec, words, cold_on, ignored, k, warnings)
+
+
 def _truthy(v) -> bool:
     return v is True or str(v).strip().lower() in ("true", "yes", "1", "on")
 
@@ -423,14 +477,18 @@ def _moment_record(m: dict, a: float, b: float, duration: float, text: str, bann
         rec["headline"] = headline
     if loop:
         rec["loop"] = True
+    rec.update({k: m[k] for k in REVIEW_KEYS if m.get(k) is not None})
     if hits:
         warnings.append(f"'{title}' contains banned word(s): {', '.join(hits)}.")
     return rec
 
 
 def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list[float] | None = None,
-                 n: int | None = None) -> tuple[list[dict], list[str]]:
-    """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings)."""
+                 n: int | None = None, prior: tuple[float, float] | None = None) -> tuple[list[dict], list[str]]:
+    """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings).
+
+    prior: the user's typical (start, end) adjustment from their review edits (taste.py),
+    added to picked times before snapping. Not applied to times the user set by hand."""
     warnings: list[str] = []
     if not words:
         raise ClipperError("The transcript has no words (silent video or no speech found).")
@@ -456,8 +514,21 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             continue
         if e < s:
             s, e = e, s
+        if m.get("keep_times"):
+            rec = _exact_moment(m, s, e, words, lo, hi, cfg, k, banned, warnings, loop=want_loop)
+            if rec:
+                cleaned.append(rec)
+                if m.get("cold_open"):
+                    _keep_cold_open(m, rec, words, cold_on, ignored, k, warnings)
+            continue
         parts = None
         raw_segs = _parse_segments(m.get("segments"))
+        if prior and any(prior) and not m.get("original"):
+            s, e = s + prior[0], max(s + prior[0] + 1.0, e + prior[1])
+            if raw_segs:
+                raw_segs = sorted(raw_segs)
+                raw_segs[0] = (raw_segs[0][0] + prior[0], raw_segs[0][1])
+                raw_segs[-1] = (raw_segs[-1][0], raw_segs[-1][1] + prior[1])
         if raw_segs:
             parts = _snap_segments(raw_segs, words, lo, hi, max_s, k, warnings)
             if parts and len(parts) == 1:
@@ -796,6 +867,10 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
         parts.append("CAMPAIGN BRIEF (follow it):\n" + str(camp["brief"]).strip())
     if camp.get("banned_words"):
         parts.append("BANNED WORDS (never pick a moment containing these): " + ", ".join(camp["banned_words"]))
+    from .taste import load, taste_section
+    taste = taste_section(load(cfg), cfg.get("niche"))
+    if taste:
+        parts.append(taste)
     parts.append(MOMENT_SCHEMA)
     parts.append("Reply with ONLY the JSON array.\n\nTRANSCRIPT ([time] text; " + MARKS_LEGEND + "):")
     parts.append("\n".join(format_line(ln, hours) for ln in lines))

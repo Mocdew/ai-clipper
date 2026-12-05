@@ -227,6 +227,32 @@ variation:
   zoom_max: 1.04            # random zoom between 1.00 and this
 
 # ---------------------------------------------------------------------
+# Learning your taste from review edits ("clipper_cli.py profile")
+# ---------------------------------------------------------------------
+# What you approve, reject and adjust in the review editor is kept in a
+# profile on this computer only (<data folder>/profile/). It is used to:
+# - move new clips' start/end by your typical adjustment before they are
+#   snapped to sentences (never more than max_trim_prior seconds);
+# - show the AI a short "This user's taste" note with a few of your
+#   approved and rejected clips when it picks moments.
+# "clipper_cli.py profile --reset" deletes it.
+taste:
+  enabled: true          # false = record nothing new and use nothing
+  trim_prior: true       # apply your typical start/end adjustment
+  max_trim_prior: 1.5    # seconds, at most 1.5
+  min_samples: 3         # reviewed clips needed before the adjustment is used
+  examples: 12           # approved/rejected examples shown to the AI (at most 20)
+
+# ---------------------------------------------------------------------
+# Review editor ("clipper_cli.py review <folder>")
+# ---------------------------------------------------------------------
+# A small web server on your own computer only (127.0.0.1) that lets you
+# adjust, approve/reject and re-render clips in the browser.
+review:
+  port: 0               # 0 = any free port; set a number for a fixed link
+  open_browser: true    # open the page automatically
+
+# ---------------------------------------------------------------------
 # Video encoding
 # ---------------------------------------------------------------------
 video:

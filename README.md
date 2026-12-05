@@ -176,6 +176,35 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Editing clips in the browser (review)
+
+Opening `review.html` by double-clicking shows the clips read-only. To fix clips, run
+`review` (or ask Claude to *"open the review editor"*):
+
+```
+python3 "<plugin>/scripts/clipper_cli.py" review "clips-output/<name>"
+```
+
+It starts a small web server on your own computer only (`127.0.0.1`, with a random secret in
+the link) and opens the review page as an editor. For each clip you can:
+
+- move the start and end (±0.5 s, ±2 s, or click a word in the transcript strip under the
+  clip), with an optional *Snap to sentence*; for a joined clip, adjust or remove each part;
+- preview the new times on the source video, see which words are in, out, or cut by
+  tightening;
+- approve or reject it (with a reason: weak hook, needs context, boring, wrong crop, other)
+  and add a note; rejected clips are left out of `post_queue.csv` and `captions.txt`;
+- edit the title, headline and post captions;
+- adjust (±0.5 s) or remove a clip's cold open, and turn its loop ending on or off (when
+  `cold_open` / `loop_endings` are on).
+
+*Re-render changed clips* renders only what changed (everything else comes from the render
+cache) with the same settings as the last render (reframe, `--aspect`, `--headline`, `--no-burn`,
+campaign, ...). Edits are saved to `moments.json` (the
+version from before the session is kept as `moments.prev.json`) and logged in `edits.jsonl`
+in the clip folder. Press Ctrl+C in the terminal to stop the server. Set `review.port` in
+`clipper.yaml` for a fixed port.
+
 ### Hook headline
 
 Many shorts open with a few words at the top ("He quit on day one") to make people stay.
@@ -233,6 +262,25 @@ Every clip also gets an `.srt` next to it with the same timing as the burned-in 
 platform's own captions. If you'd rather not have captions burned into the video at all,
 say *"no captions on the video"* or pass `--no-burn` (`captions: {burn: false}` in
 `clipper.yaml`); the `.srt` is still written.
+
+### Learning your taste from review edits
+
+When you approve, reject or adjust clips in the review editor, Clipsmith learns from it,
+on your computer only:
+
+- new clips' start/end are moved by your typical adjustment before they snap to sentences
+  (at most 1.5 s, and only after at least 3 reviewed clips);
+- when Claude (or `--ai groq|gemini|openai`) picks moments, it sees a short *"This user's
+  taste"* note: the clip length you approve, your most common reject reasons, and a few
+  approved and rejected clips (title + first line + reason).
+
+**What is stored and where:** every editor save is appended to `edits.jsonl` in the clip
+folder and to `profile/edits.jsonl` in Clipsmith's data folder (see *Where things live*
+below), and summed up in `profile/preferences.json`. That is clip titles, first lines, your
+reasons and notes, times, the video's title and link/path, and a few numbers about each clip.
+Nothing is uploaded. `clipper_cli.py profile --show` prints it; `profile --reset` deletes
+the profile (the per-folder `edits.jsonl` files stay). Turn it off with `taste: {enabled:
+false}` in `clipper.yaml`.
 
 ### Finding the facecam box numbers (split mode)
 
@@ -423,7 +471,7 @@ look exactly as before.
 | Computer freezes or is very slow while clipping | Use lite mode: `--performance lite` or `performance: lite` in `clipper.yaml`. |
 | Captions in the wrong language | Set `language: en` (or your language code) in `clipper.yaml`. |
 | Face mode shows a blurred background | Faces were found in under 30% of frames (gameplay, B-roll), so it fell back to blur. Use split mode for streams. |
-| Clip cut too early or too late | Ask Claude to adjust it, or edit `moments.json` and render again. Times snap to word and sentence boundaries. |
+| Clip cut too early or too late | Run `review` and nudge it in the browser, ask Claude to adjust it, or edit `moments.json` and render again. Times snap to word and sentence boundaries. |
 | Windows: path with spaces | Supported; keep quotes around paths if you run commands yourself. |
 | Plugin updated, packages outdated | `check` says "re-run setup"; run `/ai-clipper:setup`. |
 
