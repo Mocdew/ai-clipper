@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime as _dt
 import json
 import shutil
 import subprocess
@@ -431,7 +432,51 @@ def main() -> int:
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
 
-    print("\n[16] cold open + loop ending")
+    print("\n[16] analytics import -> link -> report")
+    store = base / "analytics store.json"
+    yaml_now = yaml_path.read_text(encoding="utf-8") if yaml_path.exists() else ""
+    yaml_path.write_text(yaml_now + f"analytics:\n  store: '{store}'\n", encoding="utf-8")
+    exports = base / "my exports"
+    exports.mkdir(exist_ok=True)
+    ycsv = exports / "Table data.csv"
+    ycsv.write_text(
+        "Content,Video title,Video publish time,Duration,Views,Average view duration,"
+        "Average percentage viewed (%),Likes,Shares,Comments added,Subscribers gained\n"
+        'Total,,,,"3,100",0:00:15,60.0,90,12,6,3\n'
+        f'vid00000001,Tight one #shorts,"{_dt.date.today():%b %d, %Y}",23,"2,000",0:00:18,78.5,70,10,5,2\n'
+        f'vid00000002,Joined parts,"{_dt.date.today():%b %d, %Y}",30,900,0:00:11,36.0,18,2,1,1\n'
+        f'vid00000003,My cat reviews sushi,"{_dt.date.today():%b %d, %Y}",50,200,0:00:04,8.0,2,0,0,0\n',
+        encoding="utf-8")
+    p = run(["analytics", "import", str(ycsv)], base)
+    check("Imported 3 youtube posts" in p.stdout and "2 matched" in p.stdout and "1 unmatched" in p.stdout,
+          "analytics import: platform detected, Total row skipped, 2 matched + 1 unmatched")
+    recs = json.loads(store.read_text(encoding="utf-8"))["records"] if store.exists() else {}
+    by_title = {(r["clip"] or {}).get("title"): r for r in recs.values()}
+    cj = {c["title"]: c for c in json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]}
+    jr, tr_ = by_title.get("Joined parts"), by_title.get("Tight one")
+    check(bool(jr) and jr["features"]["joined"] and jr["features"]["segments"] == 2
+          and jr["features"]["reframe"] == "blur", "analytics: joined clip stored with its features")
+    check(bool(tr_) and tr_["features"]["tightened_seconds"] == cj["Tight one"]["tightened_seconds"]
+          and abs(tr_["metrics"]["avg_pct_viewed"] - 0.785) < 1e-6 and tr_["metrics"]["views"] == 2000,
+          "analytics: tightened seconds + metrics stored")
+    check(bool(tr_) and isinstance(tr_["features"]["signals"], dict) and "fast_speech" in tr_["features"]["signals"],
+          f"analytics: signal features from signals.json ({sorted((tr_ or {}).get('features', {}).get('signals', {}))})")
+    lost = next((rid for rid, r in recs.items() if not r["clip"]), None)
+    check(bool(lost) and lost in p.stdout, "analytics: the unmatched row id is listed")
+    p = run(["analytics", "link", str(lost), str(folder / cj["Tight one"]["file"])], base)
+    rec = json.loads(store.read_text(encoding="utf-8"))["records"].get(lost, {})
+    check("Linked" in p.stdout and (rec.get("clip") or {}).get("how") == "manual", "analytics link by hand")
+    p = run(["analytics", "report"], base)
+    check("YOUTUBE TOP" in p.stdout and "Not enough data yet" in p.stdout and "Tight one" in p.stdout,
+          "analytics report: top/bottom + 'not enough data'")
+    bad = exports / "notes.csv"
+    bad.write_text("a,b\n1,2\n", encoding="utf-8")
+    p = run(["analytics", "import", str(bad)], base, expect_ok=False)
+    check(p.returncode == 2 and "column names" in p.stderr and "Traceback" not in p.stderr,
+          "analytics: unreadable export -> friendly error")
+    yaml_path.write_text(yaml_now, encoding="utf-8")
+
+    print("\n[17] cold open + loop ending")
     from clipper.render import snap_keeps
     from clipper.tighten import kept_seconds, plan_keeps
     words3 = [w for s_ in json.loads((folder / "transcript.json").read_text(encoding="utf-8"))["segments"]

@@ -196,6 +196,19 @@ Keep it short:
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
   to several accounts.
 
+## Analytics (which clips performed)
+Only when the user has exported analytics and asks what performed. They export the file
+themselves; never log in, scrape, open the platforms, or drive a browser.
+1. `CLI analytics import "<export file>" [--platform tiktok|youtube|instagram] [--root "<clips folder>"]`
+   (CSV, XLSX, YouTube's .zip, or TikTok's data-download JSON; default root `./clips-output`).
+2. Unmatched rows are printed with an ID and "maybe" candidates. If one candidate clearly fits
+   (same caption, posted after the clip was made), confirm with the user, then
+   `CLI analytics link <row-id> "<folder>/clips/<file>.mp4"`.
+3. `CLI analytics report`, then sum it up in a few lines: best and worst clips per platform and
+   the clearest correlations. If it says "not enough data", say so; don't draw conclusions.
+If a column isn't recognised, the error lists the file's columns: suggest an
+`analytics.columns` mapping in `./clipper.yaml` (see config.default.yaml).
+
 ## Campaigns
 If the user wants to save a campaign brief (required mentions, hashtags, banned words),
 read `${CLAUDE_PLUGIN_ROOT}/commands/campaign.md` and follow it.

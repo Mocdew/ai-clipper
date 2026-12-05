@@ -280,6 +280,52 @@ The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.mod
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
 Step by step: `prepare`, `transcript`, `select`, `render`. See `clipper_cli.py --help`.
 
+## Analytics import (which clips actually performed)
+
+Export your analytics from the platform yourself, then import the file. Clipsmith never logs
+in to, scrapes, or calls the API of TikTok, YouTube or Instagram; it only reads the file you
+give it.
+
+```
+python3 "<plugin>/scripts/clipper_cli.py" analytics import "~/Downloads/Table data.csv"
+python3 "<plugin>/scripts/clipper_cli.py" analytics link yt-1a2b3c4d "clips-output/<video>/clips/03_title.mp4"
+python3 "<plugin>/scripts/clipper_cli.py" analytics report
+```
+
+Each row is matched to one of your rendered clips by its caption or title (fuzzy, against
+`clips.json` and `post_queue.csv` in every folder under `./clips-output`, or `--root`), with
+the posting date as a tie-breaker. Rows it can't match with confidence are listed with an ID
+for `analytics link`. `analytics report` shows the top and bottom clips on each platform and
+which clip features (length, seconds tightened, joined parts, reframe mode, signal-map
+features) go with completion rate and shares per view. It says "not enough data" below 30
+posts (`analytics.min_samples`).
+
+| Platform | Where to export | Columns read (first match wins) |
+|---|---|---|
+| YouTube | Studio > Analytics > Advanced mode > Content > Export current view > CSV (a .zip; import the .zip or the `Table data.csv` inside) | `Content` (video ID), `Video title`, `Video publish time`, `Duration`, `Views`, `Average view duration`, `Average percentage viewed (%)`, `Likes`, `Shares`, `Comments added`, `Subscribers gained` |
+| TikTok | TikTok Studio (desktop) > Analytics > Content > Export (CSV or XLSX), or the `user_data_tiktok.json` from "Download your data" (likes only) | `Video title` / `Video name`, `Video link`, `Post time`, `Video views` / `Total views`, `Average watch time`, `Watched full video`, `Likes`, `Shares`, `Comments`, `New followers`, `Saves` |
+| Instagram | Meta Business Suite > Insights > Content > Export data (CSV) | `Post ID`, `Description`, `Publish time`, `Permalink`, `Duration (sec)`, `Views` / `Plays` / `Impressions`, `Reach`, `Likes`, `Shares`, `Comments`, `Follows`, `Saves` |
+
+These column names come from the platforms' help pages and third-party guides, not from
+verified export files, and the platforms rename columns often. The platform is detected from
+the headers (or use `--platform`). If a column isn't found, the error lists the columns in your
+file; map them in `clipper.yaml`:
+
+```yaml
+analytics:
+  columns:
+    tiktok:
+      views: "Video Views"
+      completion_rate: ["Watched full video", "Full watch rate"]
+```
+
+**What is stored, and where:** one record per imported post in
+`<data folder>/profile/analytics.json` (macOS `~/Library/Application Support/ai-clipper`,
+Windows `%LOCALAPPDATA%\ai-clipper`, Linux `~/.local/share/ai-clipper`): the post's title,
+link, publish time and metrics, the matched clip's file and folder, and that clip's features.
+Nothing leaves your computer. To start over, delete that file. Set `analytics.store` to keep a
+separate file per project.
+
 ## Why Clipsmith never posts for you
 
 Clipsmith does **not** upload, post, log into accounts, or drive a browser, and it won't.
@@ -313,6 +359,13 @@ Use `captions: {preset: minimal}` in `clipper.yaml` for smaller mixed-case text
 with a thin outline. Choose `boxed` for a semi-transparent background or
 `bold` for the existing defaults. Explicit caption settings, such as
 `captions: {preset: boxed, font_size: 58}`, take precedence over the preset.
+
+To color the important words differently from the rest, set
+`captions: {keyword_color: "#00E5FF", keywords: [money, free]}`: numbers and
+the listed words (whole words, case-insensitive) get `keyword_color`, while
+the word being spoken still gets the karaoke `highlight_color`. Empty
+`keyword_color` (the default) turns the feature off, so existing captions
+look exactly as before.
 
 ## Troubleshooting
 

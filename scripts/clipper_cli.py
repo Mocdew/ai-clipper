@@ -11,6 +11,7 @@ data folder.
     python3 clipper_cli.py transcript <folder> [--chunk N]
     python3 clipper_cli.py render <folder> --moments moments.json [--reframe face|blur|split]
     python3 clipper_cli.py run <url-or-file> --clips 5 --ai heuristic|groq|gemini|openai
+    python3 clipper_cli.py analytics import <exported analytics.csv> | link | report
     python3 clipper_cli.py --help
 """
 from __future__ import annotations
