@@ -137,11 +137,17 @@ def check_outputs(folder: Path, n: int, label: str, size: tuple[int, int] = (108
     return json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
 
 
-def qa_passes(folder: Path, label: str) -> None:
-    """Every clip in clips.json went through the self-check and passed it."""
+def qa_passes(folder: Path, label: str, expect: dict[str, set[str]] | None = None) -> None:
+    """Every clip in clips.json went through the self-check, and it flagged exactly the
+    checks in `expect` ({title: {check, ...}}) and nothing else."""
+    expect = expect or {}
     clips = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
-    probs = [f"{c['title']}: {p['problem']}" for c in clips for p in (c.get("qa") or {}).get("problems") or []]
     check(all("qa" in c for c in clips) and (folder / "qa.json").exists(), f"{label}: every clip self-checked (qa.json)")
+    for t, want in expect.items():
+        got = {p["check"] for c in clips if c["title"] == t for p in c.get("qa", {}).get("problems") or []}
+        check(want <= got, f"{label}: '{t}' flagged for {sorted(want)} (got {sorted(got)})")
+    probs = [f"{c['title']}: {p['problem']}" for c in clips for p in (c.get("qa") or {}).get("problems") or []
+             if p["check"] not in expect.get(c["title"], set())]
     check(not probs, f"{label}: self-check passes" + (f" ({'; '.join(probs)})" if probs else ""))
 
 
@@ -767,7 +773,9 @@ def main() -> int:
     yaml_path.write_text(yaml_before, encoding="utf-8")
     check("cold open +" in p.stdout and "loop ending" in p.stdout, "render log mentions the cold open and loop ending")
     cl = {c["title"]: c for c in check_outputs(folder, 2, "cold open")}
-    qa_passes(folder, "cold open + loop")
+    # The loop moment (128-158 s) contains "sponsor", which the acme campaign bans: render keeps
+    # an explicit moment with a warning, and the self-check must flag it.
+    qa_passes(folder, "cold open + loop", expect={"Loop end": {"banned_words"}})
     co, lp = cl.get("Cold open"), cl.get("Loop end")
     check(bool(co) and bool(co.get("cold_open")), f"cold open kept in clips.json ({co and co.get('cold_open')})")
     check(bool(lp) and lp.get("loop") is True, "loop flag kept in clips.json")
