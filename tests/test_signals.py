@@ -297,7 +297,7 @@ class SelectionTest(unittest.TestCase):
     def test_signals_move_the_heuristic(self):
         sents = []
         t = 0.0
-        for i in range(30):  # 30 identical, neutral 4 s sentences
+        for _ in range(30):  # 30 identical, neutral 4 s sentences
             ws = []
             for w in "this is a plain sentence about things.".split():
                 ws.append({"start": round(t, 2), "end": round(t + 0.35, 2), "word": w})

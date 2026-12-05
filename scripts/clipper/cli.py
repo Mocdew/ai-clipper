@@ -348,8 +348,15 @@ def cmd_run(a) -> int:
 
 
 def cmd_bench(a) -> int:
-    from .bench import compare_results, default_cases_dir, describe_picks, format_compare, format_table, \
-        results_path, run_bench
+    from .bench import (
+        compare_results,
+        default_cases_dir,
+        describe_picks,
+        format_compare,
+        format_table,
+        results_path,
+        run_bench,
+    )
     cfg = _cfg(a)
     cases = Path(a.cases).expanduser().resolve() if a.cases else default_cases_dir()
     work = Path(a.work).expanduser().resolve() if a.work else cases.parent / ".work"

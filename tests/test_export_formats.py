@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from clipper import render  # noqa: E402
-from clipper.captions import build_ass, build_srt, srt_cues, wrap_srt, _srt_ts  # noqa: E402
+from clipper.captions import _srt_ts, build_ass, build_srt, srt_cues, wrap_srt  # noqa: E402
 from clipper.config import load_config, normalize_aspect  # noqa: E402
 from clipper.tighten import plan_keeps, remap_words  # noqa: E402
 from clipper.util import ClipperError  # noqa: E402
@@ -78,7 +78,7 @@ class SrtFormat(unittest.TestCase):
             self.assertTrue(all(len(ln) <= 42 for ln in lines), lines)
             self.assertLess(a, b)
             self.assertLessEqual(b, dur)
-        for (a1, b1, _), (a2, _, _) in zip(cues, cues[1:]):
+        for (_, b1, _), (a2, _, _) in zip(cues, cues[1:]):
             self.assertLessEqual(b1, a2 + 1e-9, "cues must not overlap")
         texts = [" ".join(ln) for _, _, ln in cues]
         # Sentence ends close a cue; the next sentence starts a new one.
