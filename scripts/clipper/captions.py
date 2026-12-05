@@ -1,10 +1,10 @@
-"""Build an .ass subtitle file per clip from word timestamps."""
+"""Build an .ass subtitle file (burned in) and an .srt file (for upload) per clip from word timestamps."""
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-W, H = 1080, 1920
+W, H = 1080, 1920  # default PlayRes (9:16); render passes the real output size
 
 # Bold inherits the shipped defaults, including the existing lite profile.
 CAPTION_PRESETS = {
@@ -101,12 +101,16 @@ def group_lines(words: list[dict], per_line: int, pause: float) -> list[list[dic
 
 
 def build_ass(words: list[dict], clip_start: float, clip_end: float, style: dict,
-              font_size: float | None = None, position_y: float | None = None) -> str:
-    """words: absolute-time words; output events are relative to clip_start."""
+              font_size: float | None = None, position_y: float | None = None,
+              play_res: tuple[int, int] = (W, H)) -> str:
+    """words: absolute-time words; output events are relative to clip_start.
+    play_res is the video size: the font size is in pixels of a 1080-wide frame, and
+    position_y is a share of the height, so captions sit at the same place on 4:5 and 1:1."""
     st = style or {}
+    pw, ph = play_res
     size = int(round(font_size or st.get("font_size", 82)))
     pos_y = float(position_y if position_y is not None else st.get("position_y", 0.70))
-    margin_v = int(round(max(0.03, min(0.95, 1.0 - pos_y)) * H))
+    margin_v = int(round(max(0.03, min(0.95, 1.0 - pos_y)) * ph))
     upper = bool(st.get("uppercase", True))
     base_c = _ass_color(st.get("color", "#FFFFFF"))
     hi_c = _ass_color(st.get("highlight_color", "#FFE600"))
@@ -120,8 +124,8 @@ def build_ass(words: list[dict], clip_start: float, clip_end: float, style: dict
     font = st.get("font", "Arial")
     header = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: {W}
-PlayResY: {H}
+PlayResX: {pw}
+PlayResY: {ph}
 WrapStyle: 0
 ScaledBorderAndShadow: yes
 YCbCr Matrix: TV.709
@@ -173,4 +177,88 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 def write_ass(path: Path, *args, **kwargs) -> Path:
     Path(path).write_text(build_ass(*args, **kwargs), encoding="utf-8")
+    return Path(path)
+
+
+# ------------------------------------------------------------------------ SRT
+SRT_LINE_CHARS = 42   # the usual subtitle limit, and what the platforms' editors show well
+SRT_MAX_CUE = 6.0     # seconds; a longer cue is hard to read along with
+SRT_PAUSE = 0.8       # a pause longer than this starts a new cue
+
+
+def _srt_ts(t: float) -> str:
+    ms = int(round(max(0.0, t) * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def wrap_srt(tokens: list[str], width: int = SRT_LINE_CHARS) -> list[str]:
+    """Tokens as 1 line if they fit in `width`, else 2 lines split as evenly as possible.
+    Returns more than 2 lines only when the tokens can't fit in two (the caller avoids that)."""
+    text = " ".join(tokens)
+    if len(text) <= width or len(tokens) < 2:
+        return [text]
+    best = None
+    for k in range(1, len(tokens)):
+        a, b = " ".join(tokens[:k]), " ".join(tokens[k:])
+        if len(a) <= width and len(b) <= width:
+            score = abs(len(a) - len(b))
+            if best is None or score < best[0]:
+                best = (score, [a, b])
+    if best:
+        return best[1]
+    lines, cur = [], ""
+    for tok in tokens:  # too long for two lines: plain greedy wrap
+        if cur and len(cur) + 1 + len(tok) > width:
+            lines.append(cur)
+            cur = tok
+        else:
+            cur = f"{cur} {tok}" if cur else tok
+    return lines + ([cur] if cur else [])
+
+
+def srt_cues(words: list[dict], clip_dur: float, width: int = SRT_LINE_CHARS) -> list[tuple[float, float, list[str]]]:
+    """(start, end, lines) cues from clip-timeline words: at most 2 lines of `width` characters,
+    a new cue after a sentence end, a long pause, or SRT_MAX_CUE seconds. Each cue starts
+    exactly when its first word starts, like the burned-in captions."""
+    groups: list[list[dict]] = []
+    cur: list[dict] = []
+    for w in words:
+        tok = _clean(w["word"], False)
+        if not tok or w["end"] <= 0 or w["start"] >= clip_dur:
+            continue
+        w = {**w, "word": tok}
+        if cur:
+            fits = len(wrap_srt([x["word"] for x in cur + [w]], width)) <= 2
+            if (not fits or w["start"] - cur[-1]["end"] > SRT_PAUSE
+                    or w["end"] - cur[0]["start"] > SRT_MAX_CUE
+                    or re.search(r"[.!?…]$", cur[-1]["word"]) or w.get("line_break")):
+                groups.append(cur)
+                cur = []
+        cur.append(w)
+    if cur:
+        groups.append(cur)
+    cues = []
+    for gi, g in enumerate(groups):
+        a = max(0.0, g[0]["start"])
+        nxt = groups[gi + 1][0]["start"] if gi + 1 < len(groups) else clip_dur
+        b = min(g[-1]["end"] + 0.15, nxt, clip_dur)  # linger a moment, never overlap the next cue
+        if b - a < 0.05:
+            continue
+        cues.append((a, b, wrap_srt([x["word"] for x in g], width)))
+    return cues
+
+
+def build_srt(words: list[dict], clip_dur: float) -> str:
+    """SubRip text for one clip. `words` are already on the clip timeline (remap_words)."""
+    out = []
+    for i, (a, b, lines) in enumerate(srt_cues(words, clip_dur), 1):
+        out.append(f"{i}\n{_srt_ts(a)} --> {_srt_ts(b)}\n" + "\n".join(lines) + "\n")
+    return "\n".join(out)
+
+
+def write_srt(path: Path, words: list[dict], clip_dur: float) -> Path:
+    Path(path).write_text(build_srt(words, clip_dur), encoding="utf-8")
     return Path(path)
