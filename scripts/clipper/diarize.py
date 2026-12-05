@@ -44,7 +44,7 @@ SPEAKER_MODEL = {
            "ff1ac5bca8ef11e90662b879aa923979e0bd277b/voxceleb_resnet34.onnx",
     "sha256": "9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1",
     "size": 26534127,
-    "what": "speaker",
+    "what": "the speaker model",
 }
 WIN_S = 2.0          # embedding window
 HOP_S = 1.0          # one window per second of speech

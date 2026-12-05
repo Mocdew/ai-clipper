@@ -358,6 +358,18 @@ def main() -> int:
     p2 = run(["transcript", str(folder), "--chunk", "2", "--minutes", "1"], base)
     check("=== CHUNK 2/" in p2.stdout and "CHUNK 1/" not in p2.stdout, "single chunk printing")
 
+    print("\n[4b] candidate shortlist")
+    p = run(["candidates", str(folder), "--k", "8", "--rules"], base)
+    cj = json.loads((folder / "candidates.json").read_text(encoding="utf-8"))
+    cl = cj.get("candidates") or []
+    check(1 <= len(cl) <= 8 and [c["id"] for c in cl] == list(range(1, len(cl) + 1)),
+          f"candidates.json has {len(cl)} numbered candidates (k=8)")
+    check(all(20 - 0.01 <= c["duration"] <= 60 + 0.01 and c["sentences"] for c in cl), "candidates within 20-60 s")
+    check("#1  [" in p.stdout and "CONTEXT before:" in p.stdout and "SELECTION RULES" in p.stdout,
+          "candidates print ids, context and rules")
+    check(cj.get("topic_method") in ("tfidf", "minilm") and (folder / "topics.json").exists(),
+          f"topic shifts computed ({cj.get('topic_method')})")
+
     moments = [
         {"start": 62.4, "end": 95.0, "title": "We made a million", "score": 9, "reason": "loud + money story",
          "captions": ["They made a MILLION in a week", "\"Then we lost it all\"", "Would you risk it?"]},

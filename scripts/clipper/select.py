@@ -2,7 +2,8 @@
 
 * transcript_lines / format_chunk: the compact transcript Claude reads.
 * snap_moments: clean up any moments.json (word-boundary snapping, length, overlaps).
-* heuristic_pick: no-AI selection.
+* generate_candidates: a shortlist of strong, distinct clip windows (the `candidates` command).
+* heuristic_pick: no-AI selection (the top candidates, spread out).
 * llm_pick + parse_llm_json: standalone selection through an OpenAI-compatible API.
 """
 from __future__ import annotations
@@ -106,6 +107,8 @@ HEURISTIC_WEIGHTS = {
     "cuts": 0.2,          # scene cuts per 10 s, max 2 (visual variety)
     "music": -1.5,        # share of seconds where music > 0.5 (intros, breaks, copyright risk)
     "back_and_forth": 0.8,  # share of seconds with turn_rate >= TURNS_FAST (needs diarization)
+    # [topics] (topics.json: sentence embeddings, or word overlap without the model)
+    "topic_shift": -1.0,  # strongest topic change in the middle half of the clip (0..2, z-score above 1)
 }
 # Thresholds for transcript marks and features.
 FAST_Z = 1.5
@@ -660,19 +663,24 @@ def signal_features(sv, a: float, b: float) -> dict:
     return f
 
 
-def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dict | None = None) -> list[dict]:
-    from .signals import SignalView
-    from .transcribe import all_words
-    W = HEURISTIC_WEIGHTS
-    sv = SignalView(signals)
-    words = all_words(transcript)
-    if not words:
-        raise ClipperError("No speech found in the transcript.")
-    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+# ---------------------------------------------------------------- candidates
+# A shortlist keeps a candidate only if it overlaps every higher-scored one by less than this
+# (intersection over union), and at most CANDIDATE_SPREAD[1] of the list may sit in any
+# CANDIDATE_SPREAD[0] of the runtime, so one loud section can't fill it.
+CANDIDATE_NMS_IOU = 0.35
+CANDIDATE_SPREAD = (0.10, 0.30)
+
+
+def _banned(cfg: dict) -> list[str]:
+    return [b.lower() for b in (cfg.get("campaign") or {}).get("banned_words") or [] if b]
+
+
+def sentence_windows(words: list[dict], min_s: float, max_s: float) -> list[tuple[int, int]]:
+    """One window per sentence start: (first word, last word), ending at the first sentence
+    end past the middle of min/max (or the last one that still fits)."""
     target = (min_s + max_s) / 2
-    banned = [b.lower() for b in (cfg.get("campaign") or {}).get("banned_words") or [] if b]
     sents = _sentences(words)
-    cands = []
+    out = []
     for k, (si, _) in enumerate(sents):
         a = words[si]["start"]
         best_end = None
@@ -684,35 +692,173 @@ def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dic
                 best_end = ej
                 if d >= target:
                     break
-        if best_end is None:
+        if best_end is not None:
+            out.append((si, best_end))
+    return out
+
+
+def window_features(words: list[dict], si: int, ei: int, loud: dict, sv, topics=None) -> dict:
+    """Every HEURISTIC_WEIGHTS feature for words[si..ei] (missing = 0)."""
+    a, b = words[si]["start"], words[ei]["end"]
+    text = " ".join(w["word"] for w in words[si:ei + 1])
+    low = text.lower()
+    dur = b - a
+    first = " ".join(w["word"] for w in words[si:min(si + 12, ei + 1)])
+    laughs = len(LAUGH_RE.findall(low))
+    if sv.has_audio_events:
+        laughs = max(laughs, min(3, sv.count("laughter", a, b)))
+    f = {"loud": loud_seconds(loud, a, b) / max(1.0, dur / 10), "laugh": laughs,
+         "hot_word": len(HOT_WORDS.findall(low)), "question": low.count("?"), "exclaim": low.count("!"),
+         "digits": len(re.findall(r"\d", low)) ** 0.5,
+         "hook": 1.0 if (HOT_WORDS.search(first) or "?" in first) else 0.0,
+         "dead_air": 1.0 if (ei - si + 1) / max(dur, 1) < 1.4 else 0.0,
+         "ad": 1.0 if AD_RE.search(low) else 0.0}
+    f.update(signal_features(sv, a, b))
+    if topics:
+        f["topic_shift"] = min(2.0, max(0.0, topics.shift_in(a, b) - topics.SHIFT_Z))
+    return f
+
+
+def window_iou(a: dict, b: dict) -> float:
+    inter = min(a["end"], b["end"]) - max(a["start"], b["start"])
+    if inter <= 0:
+        return 0.0
+    return inter / (max(a["end"], b["end"]) - min(a["start"], b["start"]))
+
+
+def nms(cands: list[dict], iou: float = CANDIDATE_NMS_IOU) -> list[dict]:
+    """Non-maximum suppression: best first, drop any candidate overlapping a kept one by more
+    than `iou`."""
+    kept: list[dict] = []
+    for c in sorted(cands, key=lambda c: -c["raw"]):
+        if all(window_iou(c, k) <= iou for k in kept):
+            kept.append(c)
+    return kept
+
+
+def spread_limit(cands: list[dict], k: int, lo: float, hi: float,
+                 window_share: float = CANDIDATE_SPREAD[0], max_share: float = CANDIDATE_SPREAD[1]) -> list[dict]:
+    """Best first, up to k candidates, with at most ceil(max_share * k) of them starting within
+    any stretch of window_share of the runtime lo..hi."""
+    cap = max(1, math.ceil(max_share * k))
+    width = max(1.0, (hi - lo) * window_share)
+    chosen: list[dict] = []
+    for c in cands:
+        if len(chosen) >= k:
+            break
+        t = c["start"]
+        near = sorted(p["start"] for p in chosen if abs(p["start"] - t) <= width) + [t]
+        near.sort()
+        # Any stretch of `width` holding t can slide right until it starts at a point <= t.
+        if any(sum(1 for q in near if p <= q <= p + width) > cap for p in near if p <= t):
             continue
-        b = words[best_end]["end"]
-        text = " ".join(w["word"] for w in words[si:best_end + 1])
+        chosen.append(c)
+    return chosen
+
+
+def _fired(f: dict, loud_n: int) -> list[str]:
+    """Short labels for the features that fired, for people and agents reading the list."""
+    out = []
+    if loud_n:
+        out.append("LOUD" + ("x%d" % loud_n if loud_n > 1 else ""))
+    labels = [("laugh", "LAUGH"), ("applause", "APPLAUSE"), ("fast_speech", "FAST"), ("pitch_jump", "PITCH"),
+              ("cuts", "CUT"), ("hot_word", "strong words"), ("question", "question"), ("hook", "hook words"),
+              ("digits", "numbers")]
+    out += [lab for key, lab in labels if f.get(key, 0) > (0.1 if key in ("fast_speech", "pitch_jump") else 0)]
+    if f.get("energy_hook", 0) > 0.5:
+        out.append("loud opening")
+    if f.get("motion", 0) > 0.5:
+        out.append("motion")
+    warn = [("dead_air", "slow/dead air"), ("ad", "AD READ?"), ("topic_shift", "topic shift"), ("music", "music")]
+    out += ["-" + lab for key, lab in warn if f.get(key, 0) > (0.3 if key == "music" else 0)]
+    return out
+
+
+def generate_candidates(transcript: dict, loud: dict, signals: dict | None, cfg: dict, k: int | None = 30,
+                        topics: dict | None = None) -> list[dict]:
+    """Strong clip windows, best first: sentence-aligned, min..max seconds long, scored with
+    HEURISTIC_WEIGHTS (text, loudness, signals.json, topic shifts), de-duplicated with
+    non-maximum suppression and, when k is given, spread across the video and cut to k.
+
+    topics: a topics.build_topics() result; None computes the cheap word-overlap version."""
+    from .signals import SignalView
+    from .topics import TopicView, build_topics
+    from .transcribe import all_words
+    W = HEURISTIC_WEIGHTS
+    sv = SignalView(signals)
+    words = all_words(transcript)
+    if not words:
+        raise ClipperError("No speech found in the transcript.")
+    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+    banned = _banned(cfg)
+    if topics is None:
+        sents = _sentences(words)
+        topics = build_topics([" ".join(w["word"] for w in words[a:b + 1]) for a, b in sents],
+                              [words[b]["end"] for _, b in sents], cfg, method="tfidf")
+    tv = TopicView(topics)
+    cands = []
+    for si, ei in sentence_windows(words, min_s, max_s):
+        text = " ".join(w["word"] for w in words[si:ei + 1])
         low = text.lower()
         if any(re.search(r"\b" + re.escape(bw) + r"\b", low) for bw in banned):
             continue
-        dur = b - a
-        n_words = best_end - si + 1
-        first = " ".join(w["word"] for w in words[si:min(si + 12, best_end + 1)])
-        laughs = len(LAUGH_RE.findall(low))
-        if sv.has_audio_events:
-            laughs = max(laughs, min(3, sv.count("laughter", a, b)))
-        score = 0.0
-        score += W["loud"] * loud_seconds(loud, a, b) / max(1.0, dur / 10)
-        score += W["laugh"] * laughs
-        score += W["hot_word"] * len(HOT_WORDS.findall(low))
-        score += W["question"] * low.count("?") + W["exclaim"] * low.count("!")
-        score += W["digits"] * len(re.findall(r"\d", low)) ** 0.5
-        score += W["hook"] if (HOT_WORDS.search(first) or "?" in first) else 0
-        wps = n_words / max(dur, 1)
-        score += W["dead_air"] if wps < 1.4 else 0
-        score += W["ad"] if AD_RE.search(low) else 0
-        for k, v in signal_features(sv, a, b).items():
-            score += W[k] * v
-        cands.append({"start": a, "end": b, "si": si, "ei": best_end, "raw": score, "text": text})
+        f = window_features(words, si, ei, loud, sv, tv)
+        raw = sum(W[key] * v for key, v in f.items())
+        a, b = words[si]["start"], words[ei]["end"]
+        cands.append({"start": a, "end": b, "raw": raw, "text": text, "features": f,
+                      "fired": _fired(f, loud_seconds(loud, a, b))})
     if not cands:
         raise ClipperError(f"No stretch of speech between {min_s:.0f} and {max_s:.0f} seconds was found. "
                            "Try a shorter min_seconds.")
+    cands = nms(cands)
+    if k:
+        cands = spread_limit(cands, k, words[0]["start"], words[-1]["end"])
+    hi = max(c["raw"] for c in cands)
+    lo = min(c["raw"] for c in cands)
+    for i, c in enumerate(cands, 1):
+        c["id"] = i
+        c["score"] = round(1 + 9 * ((c["raw"] - lo) / (hi - lo) if hi > lo else 1), 1)
+    return cands
+
+
+def timed_sentences(words: list[dict]) -> list[dict]:
+    """[{"t": start, "text": sentence}] for a run of words (the first/last may be partial)."""
+    return [{"t": round(words[a]["start"], 2), "text": " ".join(w["word"] for w in words[a:b + 1])}
+            for a, b in _sentences(words)] if words else []
+
+
+def candidate_record(c: dict, words: list[dict], before: float = 15.0, after: float = 10.0) -> dict:
+    """A candidate as written to candidates.json: its timed sentences and the (timed) context
+    around it, `before` seconds before and `after` seconds after."""
+    ctx_b = [w for w in words if c["start"] - before <= w["start"] < c["start"] - 0.01]
+    ctx_a = [w for w in words if c["end"] + 0.01 < w["end"] <= c["end"] + after]
+    inside = [w for w in words if c["start"] - 0.01 <= w["start"] and w["end"] <= c["end"] + 0.01]
+    return {"id": c["id"], "start": round(c["start"], 2), "end": round(c["end"], 2),
+            "duration": round(c["end"] - c["start"], 2), "score": c["score"], "raw": round(c["raw"], 3),
+            "fired": c["fired"], "features": {key: round(float(v), 3) for key, v in c["features"].items() if v},
+            "text": c["text"], "sentences": timed_sentences(inside),
+            "context_before": timed_sentences(ctx_b), "context_after": timed_sentences(ctx_a)}
+
+
+def load_topics(folder: Path | None, transcript: dict, cfg: dict) -> dict:
+    """Topic shifts for this transcript (topics.json in the folder, built when missing/stale)."""
+    from .topics import build_topics
+    from .transcribe import all_words
+    words = all_words(transcript)
+    sents = _sentences(words)
+    return build_topics([" ".join(w["word"] for w in words[a:b + 1]) for a, b in sents],
+                        [words[b]["end"] for _, b in sents], cfg, folder)
+
+
+# ----------------------------------------------------------------- heuristic
+def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dict | None = None,
+                   topics: dict | None = None) -> list[dict]:
+    """No-AI selection: generate_candidates(), then the top n, spread out and not overlapping."""
+    from .signals import SignalView
+    from .transcribe import all_words
+    sv = SignalView(signals)
+    words = all_words(transcript)
+    cands = generate_candidates(transcript, loud, signals, cfg, k=None, topics=topics)
     total = words[-1]["end"] - words[0]["start"]
     spread = max(30.0, total / max(n, 1) * 0.5)
     picked: list[dict] = []
@@ -964,15 +1110,15 @@ def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
 
 
 def pick_moments(transcript: dict, loud: dict, cfg: dict, n: int, mode: str,
-                 signals: dict | None = None) -> list[dict]:
+                 signals: dict | None = None, topics: dict | None = None) -> list[dict]:
     mode = (mode or "heuristic").lower()
     if mode == "heuristic":
-        return heuristic_pick(transcript, loud, cfg, n, signals)
+        return heuristic_pick(transcript, loud, cfg, n, signals, topics)
     try:
         return llm_pick(transcript, loud, cfg, n, mode, signals=signals)
     except ValueError as e:
         log(f"AI selection failed ({e}); using the no-AI heuristic instead.")
-        return heuristic_pick(transcript, loud, cfg, n, signals)
+        return heuristic_pick(transcript, loud, cfg, n, signals, topics)
 
 
 def load_moments(path: Path) -> list[dict]:
