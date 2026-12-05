@@ -102,6 +102,16 @@ Add `--force` only to redo everything.
    answer together, and to spot arguments and exchanges.
    If the output is too long to read at once, print chunks one by one with `--chunk 1`,
    `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
+
+   **Videos over ~30 minutes:** don't read the whole transcript first. Run
+   `CLI candidates "<folder>" --rules [--k 30] [--campaign ..]` instead. It prints the ~30
+   strongest clip windows (`#id [start - end] duration score signals`), each as timed
+   sentences with `CONTEXT before:` / `CONTEXT after:` lines that are **not** part of the
+   clip, and saves them to `<folder>/candidates.json`. Judge those candidates with the rules
+   below: the score is only a clue from loudness, signals and keywords. Use the context to
+   check that a clip stands alone, move its start/end to a better sentence inside the window
+   or its context, and read any stretch of the full transcript you need for context
+   (`CLI transcript "<folder>" --chunk N`). Short videos: keep reading the full transcript.
 2. Choose the best N moments following these rules:
 
 If the transcript header has a `# THIS USER'S TASTE` block, it was learned from this user's

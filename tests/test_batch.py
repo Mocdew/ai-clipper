@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from clipper import cli, download  # noqa: E402
+from clipper import cli, diarize, download  # noqa: E402
 from clipper import select as select_mod  # noqa: E402
 from clipper.util import ClipperError  # noqa: E402
 
@@ -85,6 +85,7 @@ class BatchTest(unittest.TestCase):
         self.patch(download, "probe", fake_probe)
         self.patch(cli, "prepare_one", fake_prepare_one)
         self.patch(cli, "read_json", lambda *a, **k: {"segments": []})
+        self.patch(diarize, "load_transcript", lambda *a, **k: {"segments": []})
         self.patch(cli, "write_json", lambda *a, **k: None)
         self.patch(select_mod, "pick_moments", lambda *a, **k: [])
         self.patch(cli, "_finish_render", lambda *a, **k: None)

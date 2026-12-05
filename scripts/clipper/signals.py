@@ -264,7 +264,7 @@ def ensure_model(spec: dict = AUDIO_MODEL) -> Path:
     import requests
     folder.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(".part")
-    log(f"Downloading the {spec.get('what', 'audio event')} model ({spec['name']}, {spec['size'] / 1e6:.1f} MB, once)...")
+    log(f"Downloading {spec.get('what', 'the audio event model')} ({spec['name']}, {spec['size'] / 1e6:.1f} MB, once)...")
     try:
         with requests.get(spec["url"], stream=True, timeout=60) as r:
             r.raise_for_status()

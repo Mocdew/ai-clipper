@@ -324,7 +324,8 @@ class SecurityTest(ReviewTestBase):
         self.assertEqual(app.check_request(f"/{app.token}/api/clips", host), "api/clips")
         self.assertEqual(app.check_request(f"/{app.token}/", "localhost:5555"), "")
         self.assertIsNone(app.check_request("/api/clips", host))
-        self.assertIsNone(app.check_request(f"/{app.token[:-1]}x/api/clips", host))
+        wrong = app.token[:-1] + ("y" if app.token.endswith("x") else "x")   # always differs from the token
+        self.assertIsNone(app.check_request(f"/{wrong}/api/clips", host))
         self.assertIsNone(app.check_request(f"/{app.token}/api/clips", "evil.example:5555"))
         self.assertIsNone(app.check_request(f"/{app.token}/api/clips", None))
 

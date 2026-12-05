@@ -13,6 +13,15 @@ All notable changes to this project are documented here. Versions follow
   rapid exchanges are marked `⇄ BACK-AND-FORTH` and score in the heuristic. New settings
   `diarization: auto|on|off` (auto skips lite mode) and `speakers:` (known count).
   `transcript.json` is never changed: speaker labels are merged in when it's read.
+- New `candidates` command for long videos: a shortlist of ~30 strong, distinct clip windows
+  (`--k`), each printed with its score, the signals that fired, and 15 s of context before
+  and 10 s after (`--context`, `--after`); saved to `candidates.json`. Near-duplicates are
+  removed (non-maximum suppression) and no more than 30% of the list comes from any tenth of
+  the video. Windows that change topic halfway are penalised, using a small local sentence
+  embedding model (all-MiniLM-L6-v2, 23 MB, downloaded once with a checksum) or word overlap
+  in lite mode; cached in `topics.json`. New `candidates.topic_model` setting. The heuristic
+  picker now picks from this list, and the skill judges it instead of the full transcript for
+  videos over ~30 minutes. `bench --ai candidates` measures the list's recall.
 - Learning from review edits: each save in the review editor also records the clip's
   features (length, parts, cold open / loop, words per second, first line, hook question /
   number, judge rubric when present, signal-map averages); `edits.jsonl` is now format v2.

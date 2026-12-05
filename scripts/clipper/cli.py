@@ -241,6 +241,63 @@ def cmd_transcript(a) -> int:
     return 0
 
 
+def _dim(text: str) -> str:
+    import os
+    return f"\033[2m{text}\033[0m" if sys.stdout.isatty() and not os.environ.get("NO_COLOR") else text
+
+
+def cmd_candidates(a) -> int:
+    from .diarize import load_transcript
+    from .select import SELECTION_RULES, candidate_record, generate_candidates, load_topics
+    from .transcribe import all_words
+    f = _folder(a.folder)
+    log.set_folder(f)
+    cfg = _cfg(a, f)
+    trans = load_transcript(f)
+    if not trans:
+        raise ClipperError("No transcript yet. Run prepare first (it may still be running).")
+    if a.k < 1:
+        raise ClipperError("--k must be 1 or more.")
+    loud = read_json(f / "loudness.json", {"peaks": []})
+    meta = read_json(f / "meta.json", {})
+    words = all_words(trans)
+    topics = load_topics(f, trans, cfg)
+    cands = generate_candidates(trans, loud, read_json(f / "signals.json"), cfg, k=a.k, topics=topics)
+    recs = [candidate_record(c, words, a.context, a.after) for c in cands]
+    write_json(f / "candidates.json", {"version": 1, "k": a.k, "min_seconds": cfg["min_seconds"],
+                                       "max_seconds": cfg["max_seconds"], "topic_method": topics.get("method"),
+                                       "candidates": recs})
+    hours = (meta.get("window") or [0, 0])[1] >= 3600
+    camp = cfg.get("campaign") or {}
+    print(f"# VIDEO: {meta.get('title')}")
+    print(f"# {len(recs)} candidate clips (best first) | clip length {cfg['min_seconds']}-{cfg['max_seconds']}s | "
+          f"niche: {cfg.get('niche')}")
+    if camp.get("name"):
+        print(f"# CAMPAIGN: {camp['name']}")
+    if camp.get("brief"):
+        print("# BRIEF: " + " ".join(str(camp["brief"]).split()))
+    if camp.get("banned_words"):
+        print("# BANNED WORDS: " + ", ".join(camp["banned_words"]))
+    if a.rules:
+        print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
+            min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
+    print("# score = signal/keyword score relative to this list (a clue, not a verdict). CONTEXT lines are\n"
+          f"# NOT in the clip ({a.context:g} s before, {a.after:g} s after): use them to judge whether it stands alone.")
+    for r in recs:
+        tags = ("  " + ", ".join(r["fired"])) if r["fired"] else ""
+        print(f"\n#{r['id']}  [{fmt_time(r['start'], hours)} - {fmt_time(r['end'], hours)}]  "
+              f"{r['duration']:.0f}s  score {r['score']}{tags}")
+        if r["context_before"]:
+            print(_dim("  CONTEXT before: ..." + " ".join(f"[{fmt_time(s['t'], hours)}] {s['text']}"
+                                                         for s in r["context_before"])))
+        for s in r["sentences"] or [{"t": r["start"], "text": r["text"]}]:
+            print(f"  [{fmt_time(s['t'], hours)}] {s['text']}")
+        if r["context_after"]:
+            print(_dim("  CONTEXT after: " + " ".join(f"[{fmt_time(s['t'], hours)}] {s['text']}"
+                                                     for s in r["context_after"]) + "..."))
+    print(f"\nSaved {f / 'candidates.json'}")
+    return 0
+
 # Command-line settings that change a render. Saved in render_args.json so the review page
 # re-renders with the same settings (and unchanged clips stay cached).
 RENDER_ARG_KEYS = ("performance", "model", "language", "reframe", "facecam_box", "gameplay_box",
@@ -324,7 +381,7 @@ def cmd_render(a) -> int:
 
 
 def cmd_select(a) -> int:
-    from .select import pick_moments
+    from .select import load_topics, pick_moments
     f = _folder(a.folder)
     log.set_folder(f)
     cfg = _cfg(a, f)
@@ -333,7 +390,8 @@ def cmd_select(a) -> int:
     from .diarize import load_transcript
     trans = load_transcript(f)
     loud = read_json(f / "loudness.json", {"peaks": []})
-    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"))
+    topics = load_topics(f, trans, cfg) if mode == "heuristic" else None
+    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"), topics=topics)
     out = f / "moments.json"
     write_json(out, moments)
     print(f"Wrote {len(moments)} moments to {out}")
@@ -341,7 +399,7 @@ def cmd_select(a) -> int:
 
 
 def cmd_run(a) -> int:
-    from .select import pick_moments
+    from .select import load_topics, pick_moments
     srcs = _sources(a.source)
     cfg = _cfg(a)
     n = a.clips or int(cfg.get("clips_per_video", 5))
@@ -363,7 +421,8 @@ def cmd_run(a) -> int:
             trans = load_transcript(f)
             loud = read_json(f / "loudness.json", {"peaks": []})
             moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode,
-                                   signals=read_json(f / "signals.json"))
+                                   signals=read_json(f / "signals.json"),
+                                   topics=load_topics(f, trans, cfg) if mode == "heuristic" else None)
             write_json(f / "moments.json", moments)
             a.clips = n
             _finish_render(f, moments, cfg, a)
@@ -585,6 +644,15 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.set_defaults(func=cmd_transcript)
 
+    p = sub.add_parser("candidates", help="shortlist of strong clip windows to judge (for long videos)")
+    p.add_argument("folder")
+    p.add_argument("--k", type=int, default=30, help="how many candidates (default 30)")
+    p.add_argument("--context", type=float, default=15.0, help="seconds of context shown before each (default 15)")
+    p.add_argument("--after", type=float, default=10.0, help="seconds of context shown after each (default 10)")
+    p.add_argument("--rules", action="store_true", help="also print the selection rules")
+    common(p, clips=False)
+    p.set_defaults(func=cmd_candidates)
+
     p = sub.add_parser("select", help="pick moments without Claude (heuristic or external LLM)")
     p.add_argument("folder")
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
@@ -622,7 +690,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("bench", help="score moment selection against hand-picked moments (bench/cases)")
     p.add_argument("--cases", help="folder of benchmark cases (default bench/cases)")
     p.add_argument("--work", help="where prepared cases and results go (default bench/.work)")
-    p.add_argument("--ai", help="heuristic, groq, gemini, openai, or file (score --moments-dir files)")
+    p.add_argument("--ai", help="heuristic, groq, gemini, openai, file (score --moments-dir files), "
+                                "or candidates (score the candidate shortlist)")
     p.add_argument("--k", type=int, default=5, help="score the top k picks per case (default 5)")
     p.add_argument("--moments-dir", help="with --ai file: folder of <case>.json or <case>/moments.json")
     p.add_argument("--compare", help="an older results-*.json to show changes against")
