@@ -4,7 +4,7 @@
     python3 tests/test_analytics.py          (or: python3 -m pytest tests/test_analytics.py)
 
 The fixture exports in tests/fixtures/analytics are synthetic, shaped like each platform's
-export as documented (see README "Analytics import"); they are not real user files.
+export as documented (see docs/GUIDE.md "Analytics import"); they are not real user files.
 """
 from __future__ import annotations
 

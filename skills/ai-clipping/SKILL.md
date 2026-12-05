@@ -250,7 +250,7 @@ clips; the cache knows about both.
 In face mode the log shows who was framed, e.g. `face tracked in 96% of frames, 2 faces framed,
 3 speaker switches, two-shot 12s`: the camera follows whoever is talking and stacks both
 faces during rapid back-and-forth (`face.two_speaker: off` turns that off). If the user
-says the camera follows the wrong person, check `speakers:` (see the README) or suggest
+says the camera follows the wrong person, check `speakers:` (see docs/GUIDE.md) or suggest
 `face: {detector: haar}` for the simple biggest-face framing.
 
 ### Step 3b: check the finished clips

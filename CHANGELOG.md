@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+- README rewritten in plain language around what you can do; the detailed reference moved
+  to `docs/GUIDE.md`.
 - Faster setup with uv: `setup_env.py` creates the venv and installs packages with
   [uv](https://docs.astral.sh/uv/) when it's on PATH (or after `--install-uv`, which puts it
   in the data folder), else with pip as before (`--no-uv` forces pip). An existing venv is
