@@ -332,6 +332,13 @@ is already installed with Whisper: no extra install, account or token. It takes 
 per hour of speech on a recent laptop and is off in lite mode. Set `diarization: off` to skip
 it, or `speakers: 2` (any number) if it mixes people up.
 
+In face mode the speaker labels also steer the camera: Clipsmith finds every face with the
+small [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+model (MIT, 0.2 MB, downloaded once), works out whose mouth moves while each person talks,
+frames that person, pans smoothly and cuts when the speaker changes to someone across the
+room. During rapid back-and-forth between two people it stacks both faces (top and bottom).
+Settings under `face:` (`detector`, `max_pan_speed`, `two_speaker`).
+
 ## Weak or older computers (lite mode)
 
 Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
@@ -340,7 +347,8 @@ switches to **lite** mode automatically:
 
 - Whisper `base` with greedy decoding (beam 1) and one CPU core left free
 - Whisper and ffmpeg run at low priority, so the computer stays usable
-- 720p downloads, and face tracking checks one frame per second
+- 720p downloads, and face tracking checks one frame per second with the simpler detector
+  (the biggest face, no speaker-aware camera)
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)

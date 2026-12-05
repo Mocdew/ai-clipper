@@ -200,6 +200,11 @@ in its first 3 s, or not 2-6 s long; no sentence end followed by a pause near th
 Every clip also gets `clips/<name>.srt` (same timing as the burned captions, cuts included)
 for the platforms' own caption upload. Changing `--aspect` or `--no-burn` re-renders the
 clips; the cache knows about both.
+In face mode the log shows who was framed, e.g. `face tracked in 96% of frames, 2 faces framed,
+3 speaker switches, two-shot 12s`: the camera follows whoever is talking and stacks both
+faces during rapid back-and-forth (`face.two_speaker: off` turns that off). If the user
+says the camera follows the wrong person, check `speakers:` (see the README) or suggest
+`face: {detector: haar}` for the simple biggest-face framing.
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.

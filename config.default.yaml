@@ -23,7 +23,8 @@ niche: podcast
 # lite = lighter settings for weak computers (old or cheap laptops):
 #   whisper_model base, whisper_beam_size 1, fewer Whisper threads,
 #   low process priority (the PC stays usable), 720p downloads,
-#   face.sample_every 1.0, a hardware video encoder when one works
+#   face.sample_every 1.0 with the simple face detector (face.detector haar),
+#   a hardware video encoder when one works
 #   (video.encoder auto, else libx264 with preset superfast), and no
 #   audio-event model or motion signal (signals.audio_events / motion off),
 #   and no zoom punch-ins (zoom_punch off).
@@ -92,6 +93,20 @@ face:
   min_face_ratio: 0.3
   # Ignore speaker moves shorter than this (seconds) to avoid jumpy crops.
   min_shot_seconds: 2.0
+  # How faces are found and who gets framed:
+  #   auto = frame the person who is talking: a small face model (YuNet,
+  #          0.2 MB, downloads once) finds faces and mouths, mouth movement is
+  #          matched with the words (and the speaker labels when diarization is
+  #          on), the camera moves smoothly and cuts when the speaker changes.
+  #   haar = the older, simpler detector: the biggest face, cuts only. Lite
+  #          mode uses this. auto falls back to it if the model can't be used.
+  detector: auto
+  # Fastest sideways camera move, as a share of the picture width per second.
+  max_pan_speed: 0.6
+  # Rapid back-and-forth between two people: show both faces stacked
+  # (top/bottom) instead of cutting between them. auto or off. Only for tall
+  # formats (9:16, 4:5).
+  two_speaker: auto
 
 split:
   # Boxes are [left, top, width, height] as fractions of the source frame
