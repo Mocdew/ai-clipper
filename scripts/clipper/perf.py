@@ -26,6 +26,7 @@ LITE_PRESET = {
     "face": {"sample_every": 1.0},
     "video": {"encoder": "auto", "preset": "superfast"},
     "signals": {"audio_events": False, "motion": False},  # keep only the cheap signals
+    "zoom_punch": "off",           # no animated zoom (an extra scaling step per frame)
 }
 
 WEAK_THREADS = 4

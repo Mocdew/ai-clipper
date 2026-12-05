@@ -5,14 +5,16 @@
 
 Creates a 3-minute synthetic video (test pattern + tone with a loud section), a fake
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
-three reframe modes, heuristic mode, batch mode, the LLM JSON parser and the
-selection benchmark on its synthetic cases, and the review editor (local server API + re-render).
+three reframe modes, heuristic mode, batch mode, the LLM JSON parser, the
+selection benchmark on its synthetic cases, tighter/joined clips, and the 4:5 / 1:1
+sizes, .srt files, --no-burn, and the review editor (local server API + re-render).
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import datetime as _dt
 import json
 import shutil
 import subprocess
@@ -71,14 +73,17 @@ def probe(path: Path) -> dict:
     return json.loads(out.stdout)
 
 
-def check_clip(path: Path, label: str) -> None:
+def check_clip(path: Path, label: str, size: tuple[int, int] = (1080, 1920)) -> None:
     check(path.exists() and path.stat().st_size > 10000, f"{label}: {path.name} exists")
     if not path.exists():
         return
     info = probe(path)
     v = [s for s in info["streams"] if s["codec_type"] == "video"]
     a = [s for s in info["streams"] if s["codec_type"] == "audio"]
-    check(bool(v) and v[0]["width"] == 1080 and v[0]["height"] == 1920, f"{label}: 1080x1920")
+    check(bool(v) and (v[0]["width"], v[0]["height"]) == size, f"{label}: {size[0]}x{size[1]}"
+          + ("" if not v or (v[0]["width"], v[0]["height"]) == size else f" (got {v[0]['width']}x{v[0]['height']})"))
+    srt = path.with_suffix(".srt")
+    check(srt.exists() and "-->" in srt.read_text(encoding="utf-8"), f"{label}: {srt.name} written next to the clip")
     check(bool(a), f"{label}: has audio")
     fr = v[0].get("r_frame_rate", "0/1") if v else "0/1"
     n, d = fr.split("/")
@@ -108,11 +113,13 @@ class _HTMLCheck(HTMLParser):
             self._in_data = False
 
 
-def check_outputs(folder: Path, n: int, label: str) -> list[dict]:
+def check_outputs(folder: Path, n: int, label: str, size: tuple[int, int] = (1080, 1920)) -> list[dict]:
     clips = sorted((folder / "clips").glob("*.mp4"))
     check(len(clips) == n, f"{label}: {n} clips rendered (got {len(clips)})")
+    srts = sorted((folder / "clips").glob("*.srt"))
+    check(len(srts) == n, f"{label}: one .srt per clip, no stale ones (got {len(srts)})")
     for c in clips:
-        check_clip(c, label)
+        check_clip(c, label, size)
     with open(folder / "post_queue.csv", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     check(len(rows) == n * 3, f"{label}: post_queue.csv has {n}x3 rows (got {len(rows)})")
@@ -134,15 +141,35 @@ def frame(video: Path, t: float, out: Path) -> None:
                     "-frames:v", "1", "-vf", "scale=360:640", str(out)], check=True)
 
 
-def review_step(base: Path, folder: Path) -> None:
+def review_step(base: Path, folder: Path, yaml_path: Path, yaml_before: str) -> None:
     """The review editor: start the local server, edit a clip through its API, re-render it."""
+    print("\n[21] review editor (local server: edit a clip, re-render; cold open, loop, headline, 4:5 kept)")
+    mpath = folder / "moments_review.json"
+    mpath.write_text(json.dumps([
+        {"start": 10.0, "end": 41.0, "cold_open": [24.0, 28.5], "title": "Cold open", "score": 9,
+         "captions": ["a", "b", "c"]},
+        {"start": 100.0, "end": 125.0, "title": "Tight one", "score": 8, "headline": "Nudge me",
+         "captions": ["d", "e", "f"]},
+        {"start": 128.0, "end": 165.0, "segments": [[128.0, 140.0], [150.0, 165.0]], "loop": True,
+         "title": "Joined loop", "score": 7, "captions": ["g", "h", "i"]},
+    ]), encoding="utf-8")
+    yaml_path.write_text(yaml_before + "cold_open: auto\nloop_endings: auto\n", encoding="utf-8")
+    try:
+        run(["render", str(folder), "--moments", str(mpath), "--reframe", "blur", "--aspect", "4:5",
+             "--headline", "on", "--campaign", "acme"], base)
+        _review_server_checks(base, folder)
+    finally:
+        yaml_path.write_text(yaml_before, encoding="utf-8")
+
+
+def _review_server_checks(base: Path, folder: Path) -> None:
     import os
     import re
     import time
     import urllib.error
     import urllib.request
-    print("\n[16] review editor (local server: edit a clip, re-render)")
     before = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    check(len(before) == 3 and any(c.get("cold_open") for c in before), "review: 3 clips rendered, one with a cold open")
     log_path = base / "review server.log"
     with open(log_path, "w", encoding="utf-8") as out:
         proc = subprocess.Popen([PY, str(CLI), "review", str(folder), "--port", "0", "--no-open"], cwd=str(base),
@@ -181,7 +208,7 @@ def review_step(base: Path, folder: Path) -> None:
         check(st == 200 and len(clips) == len(before), f"api/clips lists {len(clips)} clips")
         if not clips:
             return
-        i = next((k for k, c in enumerate(clips) if not c["segments"]), 0)
+        i = next((k for k, c in enumerate(clips) if c["title"] == "Tight one"), 0)
         new_end = round(clips[i]["end"] - 5, 2)
         st, r = call(f"api/moment/{i}", {"end": new_end, "approved": True})
         check(st == 200 and "times" in (r or {}).get("changed", []), "moment edit saved")
@@ -202,6 +229,16 @@ def review_step(base: Path, folder: Path) -> None:
               f"edited clip is shorter: {before[i]['duration']:.2f}s -> {d1:.2f}s (clips.json {after[i]['duration']})")
         check(after[i].get("approved") is True and after[i].get("keep_times") is True,
               "approval and exact times carried into clips.json")
+        check(after[i].get("headline") == "Nudge me", "headline kept through the review re-render")
+        check(all(c.get("width") == 1080 and c.get("height") == 1350 for c in after),
+              "re-render kept the 4:5 size from the last render (render_args.json)")
+        co_b = next((c for c in before if c.get("cold_open")), {})
+        co_a = next((c for c in after if c.get("title") == co_b.get("title")), {})
+        check(bool(co_b) and co_a.get("cold_open") == co_b.get("cold_open"), "cold open kept unchanged")
+        lp_b = next((c for c in before if c.get("title") == "Joined loop"), {})
+        lp_a = next((c for c in after if c.get("title") == "Joined loop"), {})
+        check(lp_a.get("loop") == lp_b.get("loop") and lp_a.get("segments") == lp_b.get("segments"),
+              "joined loop clip kept unchanged")
         text = log_path.read_text(encoding="utf-8", errors="replace")
         check(text.count("Rendering ") == 1 and text.count("same settings (cached)") == len(after) - 1,
               "only the edited clip was rendered again; the others came from the cache")
@@ -510,7 +547,265 @@ def main() -> int:
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
 
-    review_step(base, folder)
+    print("\n[16] analytics import -> link -> report")
+    store = base / "analytics store.json"
+    yaml_now = yaml_path.read_text(encoding="utf-8") if yaml_path.exists() else ""
+    yaml_path.write_text(yaml_now + f"analytics:\n  store: '{store}'\n", encoding="utf-8")
+    exports = base / "my exports"
+    exports.mkdir(exist_ok=True)
+    ycsv = exports / "Table data.csv"
+    ycsv.write_text(
+        "Content,Video title,Video publish time,Duration,Views,Average view duration,"
+        "Average percentage viewed (%),Likes,Shares,Comments added,Subscribers gained\n"
+        'Total,,,,"3,100",0:00:15,60.0,90,12,6,3\n'
+        f'vid00000001,Tight one #shorts,"{_dt.date.today():%b %d, %Y}",23,"2,000",0:00:18,78.5,70,10,5,2\n'
+        f'vid00000002,Joined parts,"{_dt.date.today():%b %d, %Y}",30,900,0:00:11,36.0,18,2,1,1\n'
+        f'vid00000003,My cat reviews sushi,"{_dt.date.today():%b %d, %Y}",50,200,0:00:04,8.0,2,0,0,0\n',
+        encoding="utf-8")
+    p = run(["analytics", "import", str(ycsv)], base)
+    check("Imported 3 youtube posts" in p.stdout and "2 matched" in p.stdout and "1 unmatched" in p.stdout,
+          "analytics import: platform detected, Total row skipped, 2 matched + 1 unmatched")
+    recs = json.loads(store.read_text(encoding="utf-8"))["records"] if store.exists() else {}
+    by_title = {(r["clip"] or {}).get("title"): r for r in recs.values()}
+    cj = {c["title"]: c for c in json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]}
+    jr, tr_ = by_title.get("Joined parts"), by_title.get("Tight one")
+    check(bool(jr) and jr["features"]["joined"] and jr["features"]["segments"] == 2
+          and jr["features"]["reframe"] == "blur", "analytics: joined clip stored with its features")
+    check(bool(tr_) and tr_["features"]["tightened_seconds"] == cj["Tight one"]["tightened_seconds"]
+          and abs(tr_["metrics"]["avg_pct_viewed"] - 0.785) < 1e-6 and tr_["metrics"]["views"] == 2000,
+          "analytics: tightened seconds + metrics stored")
+    check(bool(tr_) and isinstance(tr_["features"]["signals"], dict) and "fast_speech" in tr_["features"]["signals"],
+          f"analytics: signal features from signals.json ({sorted((tr_ or {}).get('features', {}).get('signals', {}))})")
+    lost = next((rid for rid, r in recs.items() if not r["clip"]), None)
+    check(bool(lost) and lost in p.stdout, "analytics: the unmatched row id is listed")
+    p = run(["analytics", "link", str(lost), str(folder / cj["Tight one"]["file"])], base)
+    rec = json.loads(store.read_text(encoding="utf-8"))["records"].get(lost, {})
+    check("Linked" in p.stdout and (rec.get("clip") or {}).get("how") == "manual", "analytics link by hand")
+    p = run(["analytics", "report"], base)
+    check("YOUTUBE TOP" in p.stdout and "Not enough data yet" in p.stdout and "Tight one" in p.stdout,
+          "analytics report: top/bottom + 'not enough data'")
+    bad = exports / "notes.csv"
+    bad.write_text("a,b\n1,2\n", encoding="utf-8")
+    p = run(["analytics", "import", str(bad)], base, expect_ok=False)
+    check(p.returncode == 2 and "column names" in p.stderr and "Traceback" not in p.stderr,
+          "analytics: unreadable export -> friendly error")
+    yaml_path.write_text(yaml_now, encoding="utf-8")
+
+    print("\n[17] 4:5 and 1:1 output, .srt in sync with the burned captions, --no-burn")
+    def srt_cues_of(path: Path) -> list[tuple[float, float, str]]:
+        txt = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        out = []
+        for blk in [b for b in txt.strip().split("\n\n") if b.strip()]:
+            ln = blk.split("\n")
+            m_ = _re.match(r"(\d+):(\d+):(\d+),(\d+) --> (\d+):(\d+):(\d+),(\d+)$", ln[1])
+            g = [int(x) for x in m_.groups()] if m_ else [0] * 8
+            out.append((g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000,
+                        g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000, " ".join(ln[2:])))
+        return out
+
+    def ass_events(path: Path) -> list[float]:
+        return [int(h) * 3600 + int(m_) * 60 + float(s_) for h, m_, s_ in
+                _re.findall(r"Dialogue: 0,(\d+):(\d+):(\d+\.\d+),", path.read_text(encoding="utf-8"))]
+
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "blur", "--campaign", "acme",
+             "--aspect", "4:5"], base)
+    check(p.stdout.count("Rendering ") == 2, "changing the aspect re-rendered the cached clips")
+    feed = check_outputs(folder, 2, "4:5", size=(1080, 1350))
+    check(all(c.get("width") == 1080 and c.get("height") == 1350 and c.get("srt") for c in feed),
+          "clips.json has the 4:5 size and the .srt path")
+    for c in feed:
+        clip = folder / c["file"]
+        ass_p = folder / "work" / (clip.stem + ".ass")
+        check("PlayResY: 1350" in ass_p.read_text(encoding="utf-8"), f"{c['title']}: captions laid out for 1350 px")
+        cues = srt_cues_of(clip.with_suffix(".srt"))
+        ev = ass_events(ass_p)
+        dur_file = float(probe(clip)["format"]["duration"])
+        check(len(cues) >= 3, f"{c['title']}: .srt has cues ({len(cues)})")
+        check(all(any(abs(a_ - e) <= 0.011 for e in ev) for a_, _, _ in cues),
+              f"{c['title']}: every .srt cue starts with a burned caption event")
+        check(all(b_ <= dur_file + 0.05 and a_ < b_ for a_, b_, _ in cues)
+              and all(x[1] <= y[0] + 1e-6 for x, y in zip(cues, cues[1:])),
+              f"{c['title']}: .srt cues in order, inside the clip ({dur_file:.2f}s)")
+        check(all(len(line) <= 42 for blk in clip.with_suffix(".srt").read_text(encoding="utf-8").split("\n\n")
+                  for line in blk.split("\n")[2:]), f"{c['title']}: .srt lines are at most 42 characters")
+        if c["title"] == "Tight one":
+            check(not _re.search(r"\bum\b", " ".join(t for _, _, t in cues), _re.I), "cut 'um's are not in the .srt")
+    frame(folder / feed[0]["file"], 3.0, shots / "aspect-4x5.png")
+
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "split", "--campaign", "acme",
+             "--aspect", "1:1"], base)
+    square = check_outputs(folder, 2, "1:1", size=(1080, 1080))
+    check(all(c["reframe"] == "split" for c in square), "1:1 rendered in split mode")
+    frame(folder / square[0]["file"], 3.0, shots / "aspect-1x1.png")
+
+    for old_ass in (folder / "work").glob("*.ass"):
+        old_ass.unlink()
+    burned = folder / square[0]["file"]
+    burned_png = shots / "burned-1x1.png"
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", "3", "-i", str(burned),
+                    "-frames:v", "1", str(burned_png)], check=True)
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "split", "--campaign", "acme",
+             "--aspect", "1:1", "--no-burn"], base)
+    check(p.stdout.count("Rendering ") == 2, "--no-burn re-rendered the cached clips")
+    plain = check_outputs(folder, 2, "no-burn", size=(1080, 1080))
+    check(not list((folder / "work").glob("*.ass")), "--no-burn writes no .ass (no subtitles filter)")
+    check(all((folder / c["srt"]).exists() for c in plain), "--no-burn still writes the .srt files")
+    plain_png = shots / "noburn-1x1.png"
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", "3", "-i", str(folder / plain[0]["file"]),
+                    "-frames:v", "1", str(plain_png)], check=True)
+    try:
+        import cv2
+        import numpy as np
+        b_img, p_img = cv2.imread(str(burned_png)), cv2.imread(str(plain_png))
+        band = slice(int(1080 * 0.5), int(1080 * 0.85))  # where the captions sit (position_y ~0.70)
+        diff = float(np.abs(b_img[band].astype(int) - p_img[band].astype(int)).mean())
+        check(diff > 2.0, f"burned frame differs from the --no-burn frame in the caption band (mean diff {diff:.1f})")
+    except ImportError:
+        print("  (skipped the pixel check: no OpenCV)")
+
+    print("\n[18] cold open + loop ending")
+    from clipper.render import snap_keeps
+    from clipper.tighten import kept_seconds, plan_keeps
+    words3 = [w for s_ in json.loads((folder / "transcript.json").read_text(encoding="utf-8"))["segments"]
+              for w in s_["words"]]
+    mp4 = folder / "moments_cold.json"
+    mp4.write_text(json.dumps([
+        {"start": 10.0, "end": 41.0, "cold_open": [24.0, 28.5], "title": "Cold open", "score": 9,
+         "captions": ["a", "b", "c"]},
+        {"start": 128.0, "end": 158.0, "loop": True, "title": "Loop end", "score": 8, "captions": ["d", "e", "f"]},
+    ]), encoding="utf-8")
+    yaml_path.write_text(yaml_before + "cold_open: auto\nloop_endings: auto\n", encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
+    yaml_path.write_text(yaml_before, encoding="utf-8")
+    check("cold open +" in p.stdout and "loop ending" in p.stdout, "render log mentions the cold open and loop ending")
+    cl = {c["title"]: c for c in check_outputs(folder, 2, "cold open")}
+    co, lp = cl.get("Cold open"), cl.get("Loop end")
+    check(bool(co) and bool(co.get("cold_open")), f"cold open kept in clips.json ({co and co.get('cold_open')})")
+    check(bool(lp) and lp.get("loop") is True, "loop flag kept in clips.json")
+    if co and co.get("cold_open"):
+        a_, b_ = co["cold_open"]
+        groups = [snap_keeps(g, 30) for g in plan_keeps(words3, co, {"tighten": {}})]
+        co_len = kept_seconds(groups[0])
+        main_len = kept_seconds([k for g in groups[1:] for k in g])
+        info = probe(folder / co["file"])
+        got = float(info["format"]["duration"])
+        check(abs(got - (main_len + co_len)) <= 0.15,
+              f"cold-open clip = clip {main_len:.2f}s + cold open {co_len:.2f}s (file {got:.2f}s)")
+        check(abs(co_len - (b_ - a_)) <= 0.1 and abs(co.get("cold_open_seconds", 0) - co_len) <= 0.05,
+              f"cold open is {co_len:.2f}s ({a_}-{b_}), cold_open_seconds {co.get('cold_open_seconds')}")
+        sd = {s_["codec_type"]: float(s_.get("duration") or got) for s_ in info["streams"]}
+        check(abs(sd.get("video", 0) - sd.get("audio", 0)) <= 0.1,
+              f"cold open: audio and video lengths match ({sd.get('video')} / {sd.get('audio')})")
+        ass = (folder / "work" / (Path(co["file"]).stem + ".ass")).read_text(encoding="utf-8")
+        hits = [int(h) * 3600 + int(m_) * 60 + float(s_) for h, m_, s_, txt in
+                _re.findall(r"Dialogue: 0,(\d+):(\d+):(\d+\.\d+),[^\n]*?,,(.*)", ass) if "NOBODY" in txt]
+        check(any(t < 0.5 for t in hits) and any(t > co_len for t in hits),
+              f"the repeated line is captioned twice (at the start and again after {co_len:.1f}s)")
+        frame(folder / co["file"], 0.5, shots / "cold_open.png")
+    if lp and lp.get("loop"):
+        last = max((w for w in words3 if w["end"] <= lp["end"]), key=lambda w: w["end"])
+        check(abs(lp["end"] - last["end"] - 0.15) <= 0.02 and _re.search(r"[.!?]$", last["word"]),
+              f"loop clip ends 0.15 s after a sentence end ('{last['word']}' at {last['end']}, end {lp['end']})")
+        got = float(probe(folder / lp["file"])["format"]["duration"])
+        check(abs(got - lp["duration"]) <= 0.15, f"loop clip duration {got:.2f}s matches clips.json {lp['duration']}s")
+
+        def mean_db(path: Path, ss: float, t: float) -> float:
+            r = subprocess.run([FF, "-hide_banner", "-ss", f"{ss:.3f}", "-t", f"{t:.3f}", "-i", str(path),
+                                "-af", "volumedetect", "-vn", "-f", "null", "-"], capture_output=True, text=True)
+            mo = _re.search(r"mean_volume: (-?[\d.]+) dB", r.stderr)
+            return float(mo.group(1)) if mo else 0.0
+
+        mid, tail = mean_db(folder / lp["file"], got / 2, 0.3), mean_db(folder / lp["file"], got - 0.06, 0.06)
+        check(tail < mid - 4, f"loop clip fades out at the end ({tail:.1f} dB vs {mid:.1f} dB mid-clip)")
+
+    print("\n[19] hook headline overlay")
+    mp4 = folder / "moments_headline.json"
+    mp4.write_text(json.dumps([
+        {"start": 62.4, "end": 95.0, "title": "We made a million", "score": 9,
+         "headline": "Why nobody tells you the truth about money", "captions": ["a", "b", "c"]},
+        {"start": 10.0, "end": 41.0, "title": "Fired on day one", "score": 8, "captions": ["d", "e", "f"]},
+    ]), encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--headline", "on",
+             "--campaign", "acme"], base)
+    hc = {c["title"]: c for c in check_outputs(folder, 2, "headline")}
+    for title, want in (("We made a million", "Why nobody tells you the truth about money"),
+                        ("Fired on day one", "Fired on day one")):
+        c = hc.get(title)
+        check(bool(c) and c.get("headline") == want, f"headline in clips.json for '{title}' ({(c or {}).get('headline')})")
+        if not c:
+            continue
+        ass = (folder / "work" / (Path(c["file"]).stem + ".ass")).read_text(encoding="utf-8")
+        ev = _re.findall(r"^Dialogue: 1,0:00:00\.00,(\d+:\d+:\d+\.\d+),Headline,.*$", ass, _re.M)
+        check(len(ev) == 1 and ev[0] == "0:00:03.00", f"'{title}': one headline event ending at 3.0 s ({ev})")
+        check("Style: Headline," in ass and "Dialogue: 0," in ass, f"'{title}': headline + captions in one .ass")
+        got = float(probe(folder / c["file"])["format"]["duration"])
+        check(abs(got - c["duration"]) <= 0.15, f"'{title}': duration {got:.2f}s matches clips.json {c['duration']}s")
+    if hc.get("We made a million"):
+        frame(folder / hc["We made a million"]["file"], 1.0, shots / "headline.png")
+    check("Headline:" in (folder / "review.html").read_text(encoding="utf-8"), "review.html shows the headline")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
+    check(p.stdout.count("Rendering ") == 2, "turning the headline off re-renders (fingerprint follows the .ass)")
+
+    print("\n[20] zoom punch-ins (+ headline) in blur and split mode, on tightened and joined clips")
+    import numpy as _np
+    from clipper.config import load_config as _load_config
+    from clipper.punch import LENGTH, punches_for
+    from clipper.render import build_filter
+    sig_data = json.loads((folder / "signals.json").read_text(encoding="utf-8"))
+    cfg_auto = _load_config(base, overrides={"zoom_punch": "auto"})
+
+    def gray(video: Path, t: float) -> "_np.ndarray":
+        raw = subprocess.run([FF, "-v", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
+                              "-vf", "scale=270:480,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+        return _np.frombuffer(raw, _np.uint8).astype(float).reshape(480, 270)
+
+    words3 = [w for s_ in tr["segments"] for w in s_["words"]]
+    # Split mode zooms only the facecam pane: give it a detailed box (the default top-left
+    # of the test pattern is flat red) and compare just that pane (top 35% = 168 of 480 rows).
+    mode_args = {"blur": [], "split": ["--facecam-box", "0.30,0.25,0.40,0.45"]}
+    pane = {"blur": slice(0, 480), "split": slice(0, 168)}
+    for mode in ("blur", "split"):
+        p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, *mode_args[mode], "--zoom-punch", "auto",
+                 "--headline", "on", "--campaign", "acme"], base)
+        check("punch-in" in p.stdout, f"{mode}: render log mentions punch-ins")
+        pc = {c["title"]: c for c in check_outputs(folder, 2, f"punch {mode}")}
+        for c in pc.values():
+            ps = c.get("punches") or []
+            check(len(ps) >= 1, f"{mode} '{c['title']}': has punch-ins ({ps})")
+            check(all(b - a >= 4.0 - 1e-6 for a, b in zip(ps, ps[1:])) and all(1.0 <= x <= c["duration"] - LENGTH for x in ps),
+                  f"{mode} '{c['title']}': at most one per 4 s, none in the first second, all end in the clip")
+            keeps = [k for g in plan_keeps(words3, c, cfg_auto) for k in snap_keeps(g, 30)]
+            want = punches_for(words3, sig_data, keeps, kept_seconds(keeps), cfg_auto)
+            check(ps == want, f"{mode} '{c['title']}': punch times follow the tightened/joined timeline")
+            info = probe(folder / c["file"])
+            got = float(info["format"]["duration"])
+            check(abs(got - c["duration"]) <= 0.15, f"{mode} '{c['title']}': duration {got:.2f}s matches {c['duration']}s")
+            sd = {s_["codec_type"]: float(s_.get("duration") or got) for s_ in info["streams"]}
+            check(abs(sd.get("video", 0) - sd.get("audio", 0)) <= 0.1, f"{mode} '{c['title']}': audio/video lengths match")
+        tight_c = pc.get("Tight one")
+        if tight_c and tight_c.get("punches"):
+            pk = tight_c["punches"][0] + 0.5   # inside the hold
+            zoomed_peak, zoomed_early = gray(folder / tight_c["file"], pk), gray(folder / tight_c["file"], 0.5)
+            frame(folder / tight_c["file"], pk, shots / f"punch_{mode}.png")
+            frame(folder / tight_c["file"], max(0.5, tight_c["punches"][0] - 0.5), shots / f"punch_{mode}_before.png")
+            p = run(["render", str(folder), "--moments", str(mp3), "--reframe", mode, *mode_args[mode], "--zoom-punch", "off",
+                     "--headline", "on", "--campaign", "acme"], base)
+            check(p.stdout.count("Rendering ") == 2, f"{mode}: turning punch-ins off re-renders (fingerprint)")
+            flat = folder / tight_c["file"]
+            d_peak = float(_np.abs(zoomed_peak - gray(flat, pk))[pane[mode]].mean())
+            d_early = float(_np.abs(zoomed_early - gray(flat, 0.5))[pane[mode]].mean())
+            check(d_peak > 3 * max(d_early, 0.5), f"{mode}: picture zoomed at the punch-in, unchanged before it "
+                                                  f"(diff {d_peak:.1f} vs {d_early:.1f})")
+    # Face mode falls back to blur on the test pattern, so run the face filtergraph directly.
+    fg = build_filter("face", 1920, 1080, cfg_auto, 1.02, "420", None, 30, punches=[1.2])
+    out_face = base / "punch face.mp4"
+    subprocess.run([FF, "-v", "error", "-y", "-ss", "10", "-i", str(vid), "-t", "4", "-filter_complex", fg,
+                    "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", str(out_face)], check=False)
+    fv = [s_ for s_ in probe(out_face)["streams"] if s_["codec_type"] == "video"] if out_face.exists() else []
+    check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
+          "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
+
+    review_step(base, folder, yaml_path, yaml_before)
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
