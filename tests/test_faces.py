@@ -257,6 +257,21 @@ class PlanTest(unittest.TestCase):
         plan = faces.plan_faces([{"t": 0.0, "dets": []}], [], SRC_W, SRC_H, CROP_W, 1.0, 1080, 1920, {})
         self.assertEqual(plan["ratio"], 0.0)
         self.assertIsNone(plan["expr"])
+        self.assertEqual(plan["cutoff"], 0.0)
+
+    def test_cutoff_share(self):
+        # Crop window fixed at x 0-600. Face boxes are [x, y, w, h] in source pixels.
+        times, pieces = [0.0, 1.0, 2.0, 3.0], [(0.0, 4.0, 0.0, 0.0)]
+        boxes = {0: {0: [100, 0, 200, 200], 1: [900, 0, 200, 200], 2: [500, 0, 200, 200]}}
+        active = [0, 0, 0, None]   # inside, outside, sticking out on the right, no face
+        self.assertAlmostEqual(faces.cutoff_share(times, boxes, active, pieces, 600), 2 / 3)
+        two = [{"start": 0.5, "end": 1.5}]   # a two-shot shows both faces in panels: not counted
+        self.assertAlmostEqual(faces.cutoff_share(times, boxes, active, pieces, 600, two), 1 / 2)
+        self.assertEqual(faces.cutoff_share(times, boxes, active, [], 600), 0.0)
+        # One person talks the whole time: the camera frames them, so nothing is cut off.
+        plan = faces.plan_faces(two_people(30, lambda t: "L"), words_for([(0, 30, "S1")]), SRC_W, SRC_H, CROP_W,
+                                30.0, 1080, 1920, {})
+        self.assertEqual(plan["cutoff"], 0.0)
 
     def test_engine_and_fingerprint(self):
         self.assertEqual(faces.engine({}), "yunet")

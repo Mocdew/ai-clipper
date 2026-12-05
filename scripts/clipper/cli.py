@@ -38,6 +38,8 @@ def _cfg(a, folder: Path | None = None) -> dict:
         over["max_seconds"] = a.max_seconds
     if getattr(a, "language", None):
         over["language"] = a.language
+    if getattr(a, "selection", None):
+        over.setdefault("ai", {})["selection"] = a.selection
     if getattr(a, "aspect", None):
         over["aspect"] = a.aspect
     if getattr(a, "no_burn", False):
@@ -248,7 +250,15 @@ def _dim(text: str) -> str:
 
 def cmd_candidates(a) -> int:
     from .diarize import load_transcript
-    from .select import SELECTION_RULES, candidate_record, generate_candidates, load_topics
+    from .select import (
+        JUDGE_RUBRIC,
+        candidate_record,
+        critic_questions,
+        generate_candidates,
+        judge_extras,
+        load_topics,
+        selection_rules,
+    )
     from .transcribe import all_words
     f = _folder(a.folder)
     log.set_folder(f)
@@ -279,8 +289,14 @@ def cmd_candidates(a) -> int:
     if camp.get("banned_words"):
         print("# BANNED WORDS: " + ", ".join(camp["banned_words"]))
     if a.rules:
-        print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
-            min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
+        rules = (selection_rules(cfg) + "\n" + JUDGE_RUBRIC.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"])
+                 + judge_extras(cfg) + "\n\nCRITIC QUESTIONS (ask them about each clip you pick)\n"
+                 + critic_questions(cfg))
+        from .taste import load, taste_section
+        taste = taste_section(load(cfg), cfg.get("niche"))
+        if taste:
+            rules += "\n\n" + taste
+        print("#\n" + "\n".join("# " + r for r in rules.splitlines()))
     print("# score = signal/keyword score relative to this list (a clue, not a verdict). CONTEXT lines are\n"
           f"# NOT in the clip ({a.context:g} s before, {a.after:g} s after): use them to judge whether it stands alone.")
     for r in recs:
@@ -349,6 +365,7 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
             if old.stem not in names:
                 old.unlink()
     rendered = render_clips(meta, clean, words, f, cfg, force=getattr(a, "force", False))
+    qa_lines = _run_qa(f, rendered, cfg, a)
     data = write_outputs(f, meta, rendered, cfg, warns)
     print(f"\nDONE: {len(rendered)} clips in {f / 'clips'}")
     for i, c in enumerate(rendered, 1):
@@ -360,7 +377,43 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     print(f"Subtitles: an .srt next to each clip in {f / 'clips'}")
     print(f"Review: {f / 'review.html'}")
     print(f"Queue:  {f / 'post_queue.csv'}")
+    if qa_lines:
+        print("\nSelf-check (qa.json):")
+        for line in qa_lines:
+            print("  " + line)
     return data
+
+
+def _run_qa(f: Path, clips: list[dict], cfg: dict, a) -> list[str]:
+    """Post-render self-check unless --no-qa or qa.enabled: false. Never fails the render."""
+    from .qa import qcfg, run_qa, summary_lines
+    if getattr(a, "no_qa", False) or not qcfg(cfg)["enabled"]:
+        return []
+    try:
+        run_qa(f, clips, cfg, force=getattr(a, "force", False))
+    except (ClipperError, OSError) as e:
+        log(f"WARNING: the self-check couldn't run: {e}")
+        return []
+    return summary_lines(clips)
+
+
+def cmd_qa(a) -> int:
+    from .outputs import write_outputs
+    f = _folder(a.folder)
+    log.set_folder(f)
+    cfg = _cfg(a, f)
+    data = read_json(f / "clips.json")
+    if not data or not data.get("clips"):
+        raise ClipperError(f"No clips.json in {f}. Render the clips first.")
+    a.no_qa = False
+    cfg.setdefault("qa", {})["enabled"] = True
+    lines = _run_qa(f, data["clips"], cfg, a)
+    write_outputs(f, read_json(f / "meta.json", {}), data["clips"], cfg, data.get("warnings") or [])
+    for line in lines:
+        print(line)
+    bad = sum(1 for c in data["clips"] if not (c.get("qa") or {}).get("ok", True))
+    print(f"Saved {f / 'qa.json'}")
+    return 1 if bad else 0
 
 
 def cmd_render(a) -> int:
@@ -381,7 +434,7 @@ def cmd_render(a) -> int:
 
 
 def cmd_select(a) -> int:
-    from .select import load_topics, pick_moments
+    from .select import load_topics, pick_moments, selection_style
     f = _folder(a.folder)
     log.set_folder(f)
     cfg = _cfg(a, f)
@@ -390,8 +443,13 @@ def cmd_select(a) -> int:
     from .diarize import load_transcript
     trans = load_transcript(f)
     loud = read_json(f / "loudness.json", {"peaks": []})
-    topics = load_topics(f, trans, cfg) if mode == "heuristic" else None
-    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"), topics=topics)
+    judge = mode != "heuristic" and selection_style(cfg) == "judge"
+    topics = load_topics(f, trans, cfg) if (mode == "heuristic" or judge) else None
+    report: dict = {}
+    moments = pick_moments(trans, loud, cfg, n, mode, signals=read_json(f / "signals.json"), topics=topics,
+                           report=report)
+    if report:
+        write_json(f / "judged.json", report)
     out = f / "moments.json"
     write_json(out, moments)
     print(f"Wrote {len(moments)} moments to {out}")
@@ -399,7 +457,7 @@ def cmd_select(a) -> int:
 
 
 def cmd_run(a) -> int:
-    from .select import load_topics, pick_moments
+    from .select import load_topics, pick_moments, selection_style
     srcs = _sources(a.source)
     cfg = _cfg(a)
     n = a.clips or int(cfg.get("clips_per_video", 5))
@@ -420,9 +478,14 @@ def cmd_run(a) -> int:
             from .diarize import load_transcript
             trans = load_transcript(f)
             loud = read_json(f / "loudness.json", {"peaks": []})
-            moments = pick_moments(trans, loud, cfg, n * 2 if mode != "heuristic" else n, mode,
+            # One-shot LLM picks are over-asked (snapping drops some); judged picks are already clean.
+            oneshot = mode != "heuristic" and selection_style(cfg) == "oneshot"
+            report: dict = {}
+            moments = pick_moments(trans, loud, cfg, n * 2 if oneshot else n, mode,
                                    signals=read_json(f / "signals.json"),
-                                   topics=load_topics(f, trans, cfg) if mode == "heuristic" else None)
+                                   topics=None if oneshot else load_topics(f, trans, cfg), report=report)
+            if report:
+                write_json(f / "judged.json", report)
             write_json(f / "moments.json", moments)
             a.clips = n
             _finish_render(f, moments, cfg, a)
@@ -493,13 +556,82 @@ def cmd_bench(a) -> int:
     results = run_bench(cases, work, cfg, mode, a.k, moments_dir=mdir, force=a.force)
     out = results_path(work)
     write_json(out, results)
-    print(f"\nBENCHMARK ({mode}, k={a.k}, clip length {cfg['min_seconds']:g}-{cfg['max_seconds']:g}s)")
+    style = f", {results['settings']['selection']}" if results["settings"].get("selection") else ""
+    print(f"\nBENCHMARK ({mode}{style}, k={a.k}, clip length {cfg['min_seconds']:g}-{cfg['max_seconds']:g}s)")
     print(format_table(results))
     print("\nPicks:\n" + describe_picks(results))
     if old:
         print(f"\nCompared with {a.compare}:")
         print(format_compare(compare_results(results, old), results, old))
     print(f"\nResults: {out}")
+    return 0
+
+
+def _clip_seconds(path: Path) -> float:
+    import cv2
+    cap = cv2.VideoCapture(str(path))
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 0
+        n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    finally:
+        cap.release()
+    if fps <= 0 or n <= 0:
+        raise ClipperError(f"Can't read {path} as a video.")
+    return n / fps
+
+
+def cmd_frames(a) -> int:
+    from .frames import make_sheets, parse_ranges
+    from .util import slugify
+    f = _folder(a.folder)
+    meta = read_json(f / "meta.json")
+    hours = (meta.get("window") or [0, 0])[1] >= 3600
+    if not (a.ids or a.at or a.clip):
+        raise ClipperError("Say what to look at: --ids 3,7 (from candidates.json), --at 12:30 or 12:30-13:05, "
+                           "or --clip clips/01_name.mp4.")
+    jobs = []
+    for clip in a.clip or []:
+        p = Path(clip).expanduser()
+        if not p.is_absolute() and not p.exists():
+            p = f / clip
+        if not p.exists():
+            raise ClipperError(f"No clip at {clip} (paths are relative to the current folder or {f}).")
+        jobs.append({"name": "clip_" + slugify(p.stem, 60), "video": p.resolve(), "start": 0.0,
+                     "end": _clip_seconds(p), "label": p.name})
+    if a.ids or a.at:
+        video = meta.get("video")
+        if not video or not Path(video).exists():
+            raise ClipperError("This folder has no source video to look at (it may have been moved or deleted, "
+                               "or only the audio was downloaded). Use --clip on a rendered clip instead.")
+        if a.ids:
+            cj = read_json(f / "candidates.json")
+            if not cj:
+                raise ClipperError(f"No candidates.json in {f}. Run `candidates` first, or use --at.")
+            by_id = {c["id"]: c for c in cj.get("candidates") or []}
+            try:
+                ids = [int(x.strip().lstrip("#")) for x in a.ids.split(",") if x.strip()]
+            except ValueError:
+                raise ClipperError(f"--ids takes candidate numbers like 3,7,12 (got '{a.ids}').")
+            missing = [i for i in ids if i not in by_id]
+            if missing:
+                raise ClipperError(f"No candidate {', '.join(map(str, missing))} in candidates.json "
+                                   f"(it has 1-{len(by_id)}).")
+            for i in ids:
+                c = by_id[i]
+                jobs.append({"name": f"cand_{i}", "video": video, "start": c["start"], "end": c["end"],
+                             "label": f"#{i}", "hours": hours})
+        if a.at:
+            for s, e in parse_ranges(a.at):
+                jobs.append({"name": f"at_{int(s)}-{int(e)}", "video": video, "start": s, "end": e,
+                             "label": "", "hours": hours})
+    results = make_sheets(f, jobs, force=a.force)
+    for j, r in zip(jobs, results):
+        note = " (cached)" if r.get("cached") else ""
+        dark = sum(r.get("black") or [])
+        warn = f"  WARNING: {dark} of {len(r['times'])} frames are black" if dark else ""
+        print(f"{j['label'] or j['name']}: {r['path']}  {r['size'][0]}x{r['size'][1]}, frames at "
+              + ", ".join(fmt_time(t, hours) for t in r["times"]) + note + warn)
+    print("Open each sheet with your image viewer / Read tool. 6 frames per sheet, left to right, top to bottom.")
     return 0
 
 
@@ -656,6 +788,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("select", help="pick moments without Claude (heuristic or external LLM)")
     p.add_argument("folder")
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
+    p.add_argument("--selection", choices=["judge", "oneshot"],
+                   help="LLM modes: judge (rubric + tie-breaks + critic, default) or oneshot")
     common(p)
     p.set_defaults(func=cmd_select)
 
@@ -663,8 +797,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("folder")
     p.add_argument("--moments", help="moments JSON file (default <folder>/moments.json)")
     p.add_argument("--dry-run", action="store_true", help="only show the snapped times")
+    p.add_argument("--no-qa", action="store_true", help="skip the self-check after rendering")
     common(p)
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("qa", help="self-check rendered clips: black/frozen video, silence, loudness, "
+                                  "captions, face crop, campaign words")
+    p.add_argument("folder")
+    p.add_argument("--campaign", help="campaign name (./campaigns/<name>.yaml)")
+    p.add_argument("--force", action="store_true", help="check again even if nothing changed")
+    p.set_defaults(func=cmd_qa)
 
     p = sub.add_parser("run", help="standalone: prepare + select + render in one go")
     p.add_argument("source")
@@ -672,6 +814,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start")
     p.add_argument("--end")
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
+    p.add_argument("--selection", choices=["judge", "oneshot"],
+                   help="LLM modes: judge (rubric + tie-breaks + critic, default) or oneshot")
+    p.add_argument("--no-qa", action="store_true", help="skip the self-check after rendering")
     common(p)
     p.set_defaults(func=cmd_run)
 
@@ -695,6 +840,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--k", type=int, default=5, help="score the top k picks per case (default 5)")
     p.add_argument("--moments-dir", help="with --ai file: folder of <case>.json or <case>/moments.json")
     p.add_argument("--compare", help="an older results-*.json to show changes against")
+    p.add_argument("--selection", choices=["judge", "oneshot"], help="LLM modes: judge (default) or oneshot")
     common(p, clips=False)
     p.set_defaults(func=cmd_bench)
 
@@ -713,6 +859,14 @@ def build_parser() -> argparse.ArgumentParser:
     q = asub.add_parser("report", help="top and bottom clips, and which features go with retention and shares")
     q.add_argument("--top", type=int, default=5, help="how many top/bottom clips to show (default 5)")
     q.set_defaults(func=cmd_analytics_report)
+
+    p = sub.add_parser("frames", help="contact sheets (6 frames, 3x2) of candidates, times or rendered clips")
+    p.add_argument("folder")
+    p.add_argument("--ids", help="candidate ids from candidates.json, e.g. 3,7,12")
+    p.add_argument("--at", help="times or ranges, e.g. 12:30,45:10-46:00 (a single time = 30 s around it)")
+    p.add_argument("--clip", action="append", help="a rendered clip, e.g. clips/01_name.mp4 (repeatable)")
+    p.add_argument("--force", action="store_true", help="redo cached sheets")
+    p.set_defaults(func=cmd_frames)
 
     p = sub.add_parser("frame", help="save a screenshot with a grid (to find split-screen boxes)")
     p.add_argument("folder")

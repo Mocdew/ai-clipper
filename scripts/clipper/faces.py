@@ -499,7 +499,8 @@ def plan_faces(samples: list[dict], clip_words: list[dict], src_w: int, src_h: i
     fcfg = cfg.get("face") or {}
     ratio = sum(1 for s in samples if s["dets"]) / len(samples) if samples else 0.0
     if not ratio:
-        return {"ratio": 0.0, "expr": None, "pieces": [], "two_shot": None, "note": "", "mapping": {}}
+        return {"ratio": 0.0, "expr": None, "pieces": [], "two_shot": None, "note": "", "mapping": {},
+                "cutoff": 0.0}
     associate(samples)
     ch = choose_active(samples, clip_words, float(fcfg.get("min_shot_seconds", 2.0)))
     boxes = track_boxes(samples)
@@ -532,7 +533,26 @@ def plan_faces(samples: list[dict], clip_words: list[dict], src_w: int, src_h: i
     if two:
         note += f", two-shot {sum(s['end'] - s['start'] for s in two):.0f}s"
     return {"ratio": ratio, "expr": crop_x_expr(pieces), "pieces": pieces, "two_shot": two or None,
-            "note": note, "mapping": ch["mapping"]}
+            "note": note, "mapping": ch["mapping"],
+            "cutoff": round(cutoff_share(times, boxes, ch["active"], pieces, crop_w, two), 3)}
+
+
+def cutoff_share(times, boxes: dict, active: list, pieces: list, crop_w: int, two: list | None = None) -> float:
+    """Share of the samples with a framed face where that face sticks out of the crop window
+    (cut off by its left or right edge); qa.py reports it. Two-shot spans don't count (both
+    faces are shown in their own panels there)."""
+    if not pieces:
+        return 0.0
+    n = cut = 0
+    for i, (t, k) in enumerate(zip(times, active)):
+        b = boxes.get(k, {}).get(i) if k is not None else None
+        if b is None or any(sp["start"] <= t <= sp["end"] for sp in two or []):
+            continue
+        x0 = eval_pieces(pieces, t)
+        n += 1
+        if b[0] < x0 - 1 or b[0] + b[2] > x0 + crop_w + 1:
+            cut += 1
+    return cut / n if n else 0.0
 
 
 def keeps_samples(video: str, groups: list, src_w: int, cfg: dict, detect) -> list[dict]:

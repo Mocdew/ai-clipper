@@ -132,7 +132,7 @@ h2{font-size:18px;margin:0 0 4px}.meta{color:var(--muted);font-size:13px;margin-
 button{font:inherit;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:6px;padding:4px 10px;cursor:pointer}
 button:hover{border-color:var(--accent)}.done{color:var(--ok);border-color:var(--ok)}
 .check{margin-top:10px;display:grid;gap:4px}.check label{display:flex;gap:8px;align-items:center}
-.auto{font-size:12px;color:var(--ok)}.bad{color:var(--warn)}
+.auto{font-size:12px;color:var(--ok)}.bad{color:var(--warn)}.qa{font-size:14px;margin:4px 0}
 </style></head><body>
 <header><h1>Review: __TITLE__</h1><div class="sub" id="sub"></div></header>
 <div class="brief" id="brief"></div>
@@ -174,6 +174,7 @@ D.clips.forEach((c, i) => {
      <h2>${i+1}. ${esc(c.title)}</h2>
      <div class="meta"><span class="score">${esc(c.score)}/10</span>${fmt(c.start)}–${fmt(c.end)} · ${Math.round(c.duration)}s${c.segments? ' · '+c.segments.length+' parts joined ('+c.segments.map(p=>fmt(p[0])+'–'+fmt(p[1])).join(', ')+')':''}${c.tightened_seconds>=0.05? ' · tightened −'+Number(c.tightened_seconds).toFixed(1)+' s':''} · ${esc(c.reframe)}${c.reframe_note? ' ('+esc(c.reframe_note)+')':''} · <code>${esc(c.file)}</code>${c.srt? ' · <code>'+esc(c.srt)+'</code>':''}</div>
      ${c.headline? `<div class="meta">Headline: <b>${esc(c.headline)}</b></div>`:''}
+     ${c.qa? (c.qa.ok? '<div class="auto">Self-check: passed</div>' : `<div class="qa">${c.qa.problems.map(p=>`<div class="bad">⚠ ${esc(p.problem)}. <span class="meta">Try: ${esc(p.fix)}.</span></div>`).join('')}</div>`):''}
      <div class="reason">${esc(c.reason)}</div>
      ${(c.posts||[]).map((p,j)=>`<div class="cap"><div class="t"><div class="p">${esc(p.platform)}</div>${esc(p.caption)}\n${esc(p.tags)}</div><button data-c="${i}" data-p="${j}">Copy</button></div>`).join('')}
      <div class="check">${checks.map(([k,label,auto])=>{const id=`c${i}-${k}`; const on = state[id] ?? (k==='tags' && reqOk); return `<label><input type="checkbox" id="${id}" ${on?'checked':''}> ${esc(label)} ${auto?`<span class="auto ${auto.includes('MISSING')||auto.includes('banned')?'bad':''}">${esc(auto)}</span>`:''}</label>`}).join('')}</div>

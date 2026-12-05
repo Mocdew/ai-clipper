@@ -91,8 +91,11 @@ Add `--force` only to redo everything.
 
 ## Step 2: you pick the moments
 
-1. `CLI transcript "<folder>" --rules [--campaign ..]` prints a header (duration, chunk
-   count, clip length limits, campaign brief and banned words), the selection rules, and
+You pick in three phases: **A. judge candidates with a rubric, B. break close ties, C.
+critique your picks.** For a short video this is still one pass: read, score, check, write.
+
+1. **Read.** `CLI transcript "<folder>" --rules [--campaign ..]` prints a header (duration,
+   chunk count, clip length limits, campaign brief and banned words), the selection rules, and
    chunk 1..N of `[mm:ss] text` lines. Marks: `🔊 LOUD` loudness peak, `😂 LAUGH` laughter,
    `👏 APPLAUSE` applause or cheering, `⚡ FAST` unusually fast talking, `↑ PITCH` a raised
    voice, `✂ CUT` a camera/scene cut, `⇄ BACK-AND-FORTH` rapid speaker changes. They are
@@ -101,18 +104,51 @@ Add `--force` only to redo everything.
    be wrong now and then; S1 is whoever speaks first). Use them to keep a question and its
    answer together, and to spot arguments and exchanges.
    If the output is too long to read at once, print chunks one by one with `--chunk 1`,
-   `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
+   `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go
+   (about 2-3x N promising stretches, numbered).
 
    **Videos over ~30 minutes:** don't read the whole transcript first. Run
    `CLI candidates "<folder>" --rules [--k 30] [--campaign ..]` instead. It prints the ~30
    strongest clip windows (`#id [start - end] duration score signals`), each as timed
    sentences with `CONTEXT before:` / `CONTEXT after:` lines that are **not** part of the
-   clip, and saves them to `<folder>/candidates.json`. Judge those candidates with the rules
-   below: the score is only a clue from loudness, signals and keywords. Use the context to
-   check that a clip stands alone, move its start/end to a better sentence inside the window
-   or its context, and read any stretch of the full transcript you need for context
-   (`CLI transcript "<folder>" --chunk N`). Short videos: keep reading the full transcript.
-2. Choose the best N moments following these rules:
+   clip, plus the rubric below, and saves them to `<folder>/candidates.json`. The score is
+   only a clue from loudness, signals and keywords. Read any stretch of the full transcript
+   you need for context (`CLI transcript "<folder>" --chunk N`).
+2. **A. Judge** every candidate, 0-10 on each, one short reason each. Be harsh: most
+   candidates should score under 6. Judge only what is said; don't invent visuals.
+   - **hook:** the first 2 seconds stop a scrolling viewer (a claim, conflict, question, or
+     surprising line; not a greeting or setup).
+   - **standalone:** understandable with zero context; no unexplained "he"/"that" pointing
+     outside the clip.
+   - **payoff:** ends on a punchline, answer, reveal or strong statement, not a trailing thought.
+   - **emotion:** laughter, anger, surprise, vulnerability, excitement.
+   - **brief_fit:** matches the campaign brief and avoids banned words (10 if there's no brief).
+   - **total** = 0.35 hook + 0.2 standalone + 0.2 payoff + 0.15 emotion + 0.1 brief_fit.
+
+   Tighten each one: `suggested_start` on the hook line and `suggested_end` on the payoff,
+   anywhere inside the window or its context. Write `<folder>/judged.json`:
+   `[{"id": 3, "suggested_start": 754.2, "suggested_end": 801.0, "hook": 8, "standalone": 7,
+   "payoff": 8, "emotion": 6, "brief_fit": 10, "total": 7.75, "reason": "..."}]`.
+   **Look at the top ~2N.** `CLI frames "<folder>" --ids 3,7,12` (candidate ids) or
+   `--at 12:30-13:05,45:10` (time ranges, for candidates you found in the transcript) saves
+   one contact sheet per candidate, `<folder>/frames/cand_<id>.jpg` / `at_<start>-<end>.jpg`:
+   6 frames across the window in a 3x2 grid, each labelled with its time. Open each with the
+   Read tool. Lower the score for: a static or black screen, a slideshow, someone else's
+   watermark or logo, a face off-screen for most of the clip (podcasts), or gameplay with
+   nothing happening (streams). Say what you saw in `reason`.
+3. **B. Break ties.** Rank by total. Among the top ~2N, when two totals are within 1 point,
+   ask: "Which would get more completed views from a cold audience?" Consider them in both
+   orders (A vs B, then B vs A); move the lower one up only if it wins both ways.
+4. **C. Critique.** Take the top N that don't overlap and try to break each one:
+   (1) Does the first sentence need something said before the clip? (2) Is the first line a
+   hook, or is the hook later; if later, where? (3) Does it end on a payoff or trail off?
+   (4) Any banned words, sponsor read, or a claim that could be misleading out of context?
+   (5) If it joins segments: does every cut read naturally, with nothing missing in between?
+   (6) If it has a cold open: is that the strongest line, and does the clip still make sense
+   after the cut back?
+   Then **keep** it, **fix** it (move start/end, or change/drop the segments), or **replace**
+   it with the next-best candidate that doesn't overlap, and critique that one too (at most
+   2 rounds). Every pick must also follow the rules below.
 
 If the transcript header has a `# THIS USER'S TASTE` block, it was learned from this user's
 own approvals, rejections and trims in the review editor: weigh it when picking (it never
@@ -152,7 +188,7 @@ if the user asks what Clipsmith learned about them.
   no clickbait lies. Don't add hashtags or @mentions: the campaign's required mentions and
   hashtags are added automatically, rotated per platform.
 
-3. Write `<folder>/moments.json` (Write tool), best first:
+5. Write `<folder>/moments.json` (Write tool), best first:
 
 ```json
 [
@@ -186,7 +222,8 @@ With a cold open and/or a loop ending (only when those settings are on):
    "captions": ["...", "...", "..."]}
 ```
 
-`start`/`end` are seconds in the video (convert `[1:02:03]` to 3723). `score` is 1-10.
+`start`/`end` are seconds in the video (convert `[1:02:03]` to 3723). `score` is the
+rubric total (1-10); `reason` says what the critic step checked or fixed.
 Titles are short (they become file names). Pick exactly N unless the video doesn't have N
 good moments; then pick fewer and say why.
 
@@ -216,6 +253,19 @@ faces during rapid back-and-forth (`face.two_speaker: off` turns that off). If t
 says the camera follows the wrong person, check `speakers:` (see the README) or suggest
 `face: {detector: haar}` for the simple biggest-face framing.
 
+### Step 3b: check the finished clips
+Render ends with a **self-check** (`qa.json`; skipped with `--no-qa`): black or frozen
+picture, long silence, loudness, sound/picture length, captions (first one late, more than
+2 lines, out of sync, missing after a cold open), the face cut off by the crop, banned words
+and the campaign's `required_terms`. Problems print under `Self-check (qa.json):` as
+`Clip 3 (...): <problem>. Try: <fix>.` For each one: fix it (move the start/end in
+moments.json, change `--reframe`) and render again, or tell the user why it's fine.
+`CLI qa "<folder>"` re-checks without rendering.
+Then look at the clips yourself: `CLI frames "<folder>" --clip clips/01_x.mp4` (repeat
+`--clip` for each), open each `frames/clip_*.jpg` with the Read tool, and check the framing
+(faces in frame, nothing important cropped), the captions (readable, not covering faces)
+and the headline. Fix and re-render what looks wrong before reporting.
+
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.
 If the user doesn't know them: run `CLI frame "<folder>" --at <time>`, then open the saved
@@ -228,7 +278,8 @@ it in `./clipper.yaml` under `split:` for next time.
 Keep it short:
 - clip count and the folder path (`clips-output/<name>/clips/`)
 - one line per clip: `01. Title (0:45) - why it's good`
-- any warnings that matter (fallbacks to blur, dropped clips, banned words)
+- any warnings that matter (fallbacks to blur, dropped clips, banned words) and any
+  self-check problems you left unfixed, with the reason
 - if `--no-burn` was used: the captions are in the `.srt` next to each clip, to upload as
   the platform's own captions
 - "Open `review.html` (double-click it) to watch every clip and copy the captions before
@@ -268,7 +319,9 @@ read `${CLAUDE_PLUGIN_ROOT}/commands/campaign.md` and follow it.
 
 ## Standalone (no Claude)
 Users can also run `CLI run "<source>" --clips 5 --ai heuristic` (or `--ai groq|gemini|openai`
-with an API key in `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`). Mention this only
+with an API key in `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`). The LLM modes
+follow the same three phases as Step 2 (`--selection oneshot` for the older single request
+per transcript part) and save every score and critic note in `judged.json`. Mention this only
 if asked.
 
 ## Benchmark (developers only)

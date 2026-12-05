@@ -17,7 +17,7 @@ CAMPAIGN_TOP_LEVEL = {"min_seconds", "max_seconds", "reframe", "clips_per_video"
                       "language", "split", "captions", "variation", "schedule", "aspect"}
 ASPECTS = ("9:16", "4:5", "1:1")
 CAMPAIGN_FIELDS = {"name", "brief", "required_mentions", "required_hashtags", "extra_hashtags",
-                   "banned_words", "notes"}
+                   "banned_words", "required_terms", "notes"}
 
 
 def deep_merge(base: dict, extra: dict) -> dict:
@@ -81,6 +81,9 @@ def apply_campaign(cfg: dict, campaign: dict) -> dict:
         if isinstance(val, str):
             val = [x.strip() for x in val.replace(",", " ").split() if x.strip()]
         cfg["campaign"][key] = list(val)
+    terms = cfg["campaign"].get("required_terms") or []   # may contain spaces: split a string on commas only
+    cfg["campaign"]["required_terms"] = [x.strip() for x in terms.split(",") if x.strip()] \
+        if isinstance(terms, str) else [str(x) for x in terms]
     return cfg
 
 

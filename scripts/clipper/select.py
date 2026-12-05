@@ -4,7 +4,9 @@
 * snap_moments: clean up any moments.json (word-boundary snapping, length, overlaps).
 * generate_candidates: a shortlist of strong, distinct clip windows (the `candidates` command).
 * heuristic_pick: no-AI selection (the top candidates, spread out).
-* llm_pick + parse_llm_json: standalone selection through an OpenAI-compatible API.
+* judge_pick: standalone selection through an OpenAI-compatible API: candidates -> rubric
+  judging -> pairwise tie-breaks -> critic (JUDGE_RUBRIC, CRITIC_QUESTIONS).
+* llm_pick + parse_llm_json: the older one-shot standalone selection (ai.selection: oneshot).
 """
 from __future__ import annotations
 
@@ -930,8 +932,10 @@ PROVIDERS = {
 }
 
 
-def parse_llm_json(text: str) -> list[dict]:
-    """Pull a list of moments out of a messy LLM reply. Raises ValueError if hopeless."""
+def parse_json_objects(text: str) -> list[dict]:
+    """Pull a list of JSON objects out of a messy LLM reply (code fences, trailing commas,
+    single quotes, unquoted keys, prose around it, {"moments": [...]} wrappers).
+    Raises ValueError if hopeless."""
     if not text or not text.strip():
         raise ValueError("empty response")
     t = text.strip()
@@ -980,16 +984,21 @@ def parse_llm_json(text: str) -> list[dict]:
     if data is None:
         raise ValueError("no JSON found in response")
     if isinstance(data, dict):
-        for key in ("moments", "clips", "results", "data", "items"):
+        for key in ("moments", "clips", "results", "data", "items", "candidates", "scores", "reviews"):
             if isinstance(data.get(key), list):
                 data = data[key]
                 break
         else:
             data = [data]
+    if not isinstance(data, list):
+        raise ValueError("JSON wasn't a list or an object")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def parse_llm_json(text: str) -> list[dict]:
+    """Pull a list of moments out of a messy LLM reply. Raises ValueError if hopeless."""
     out = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
+    for item in parse_json_objects(text):
         s = item.get("start", item.get("start_time", item.get("from")))
         e = item.get("end", item.get("end_time", item.get("to")))
         segs = _parse_segments(item.get("segments") or item.get("parts"))
@@ -1109,12 +1118,399 @@ def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
     return found
 
 
+# ------------------------------------------------------------ judge + critic
+# Standalone LLM selection in three phases: rubric judging of the candidate shortlist,
+# pairwise tie-breaks between close scores, then a critic pass that tries to break each pick.
+RUBRIC_WEIGHTS = {"hook": 0.35, "standalone": 0.2, "payoff": 0.2, "emotion": 0.15, "brief_fit": 0.1}
+
+JUDGE_RUBRIC = """\
+JUDGING RUBRIC (score every candidate 0-10 on each, with one short reason)
+- hook: the first 2 seconds stop a scrolling viewer (a claim, conflict, question, or surprising line; not a greeting or setup).
+- standalone: understandable with zero context; no unexplained "he"/"that" pointing outside the clip.
+- payoff: ends on a punchline, answer, reveal or strong statement, not a trailing thought.
+- emotion: laughter, anger, surprise, vulnerability, excitement.
+- brief_fit: matches the campaign brief and avoids banned words (10 if there's no brief).
+- total = 0.35*hook + 0.2*standalone + 0.2*payoff + 0.15*emotion + 0.1*brief_fit.
+Also give suggested_start / suggested_end (seconds): tightened so the clip starts on the hook and ends on the payoff, anywhere inside the window or its context ({min_s}-{max_s} s long). Plus a short title and 3 captions.
+Joining: most clips are one continuous stretch. If the setup and the payoff are far apart, you may propose "segments": up to 3 [start, end] parts in time order (total {min_s}-{max_s} s). Only do this when the joined clip reads naturally with no missing context, and say so in reason.
+"""
+
+CRITIC_QUESTIONS = """\
+(1) Does the first sentence need something said before the clip?
+(2) Is the first line a hook, or is the hook later; if later, where?
+(3) Does it end on a payoff or trail off?
+(4) Any banned words, sponsor read, or a claim that could be misleading out of context?
+(5) If it joins segments: does every cut read naturally, with nothing missing in between?"""
+
+JUDGE_PROMPT = """\
+You are a senior short-form editor for TikTok, Reels and Shorts. Below are candidate clips from one {niche} video, \
+each with a little context before and after. Score every candidate with the rubric. Be harsh: most candidates should \
+score under 6. Judge only what is in the transcript; do not invent visuals. If a better start or end is inside the \
+window or its context, give it as suggested_start / suggested_end (seconds). Return a JSON array: [{{"id", "hook", \
+"standalone", "payoff", "emotion", "brief_fit", "total", "reason", "suggested_start", "suggested_end", "title", \
+"captions": [3]}}] (add "segments": [[start, end], ...] only for a joined clip)."""
+
+PAIRWISE_PROMPT = """\
+Two clips from the same video. Which would get more completed views from a cold audience? \
+Answer {"winner": "A"|"B", "why": "<one line>"}."""
+
+CRITIC_PROMPT = """\
+You are reviewing clips before they are posted. For each clip, try to break it:
+{questions}
+Return [{{"id", "verdict": "keep"|"fix"|"replace", "new_start", "new_end", "problem"}}]. \
+For "fix", give the corrected new_start / new_end in seconds (inside the clip or its context; for a joined clip you may \
+instead give "new_segments": [[start, end], ...], or one stretch to stop joining). Use "replace" only when no fix helps."""
+
+JUDGE_BATCH = 12          # candidates per judging request
+PAIRWISE_MAX = 10         # pairwise comparisons per run (2 requests each)
+CRITIC_ROUNDS = 2
+
+
+def rubric_total(j: dict, has_brief: bool = False) -> float:
+    """The weighted total from the five rubric scores (each clamped to 0-10). A missing
+    brief_fit counts as 10 without a brief and 5 with one; other missing scores count as 0."""
+    tot = 0.0
+    for key, w in RUBRIC_WEIGHTS.items():
+        v = _num(j.get(key))
+        if v is None:
+            v = (5.0 if has_brief else 10.0) if key == "brief_fit" else 0.0
+        tot += w * max(0.0, min(10.0, v))
+    return round(tot, 2)
+
+
+def _num(v) -> float | None:
+    try:
+        return None if v is None or v == "" else float(parse_time(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _cand_id(v) -> int | None:
+    try:
+        return int(str(v).strip().lstrip("#"))
+    except (TypeError, ValueError):
+        return None
+
+
+def format_candidate(rec: dict) -> str:
+    """A candidates.json record as prompt text (times in seconds)."""
+    out = [f"#{rec['id']} window [{rec['start']:.1f} - {rec['end']:.1f}] ({rec['duration']:.0f}s)"
+           + (f"  signals: {', '.join(rec['fired'])}" if rec.get("fired") else "")]
+    if rec.get("context_before"):
+        out.append("  CONTEXT before (not in the clip): ..." +
+                   " ".join(f"[{s['t']:.1f}] {s['text']}" for s in rec["context_before"]))
+    out += [f"  [{s['t']:.1f}] {s['text']}" for s in rec.get("sentences") or [{"t": rec["start"], "text": rec["text"]}]]
+    if rec.get("context_after"):
+        out.append("  CONTEXT after (not in the clip): " +
+                   " ".join(f"[{s['t']:.1f}] {s['text']}" for s in rec["context_after"]) + "...")
+    return "\n".join(out)
+
+
+def _brief_parts(cfg: dict, taste: bool = False) -> list[str]:
+    camp = cfg.get("campaign") or {}
+    parts = []
+    if camp.get("brief"):
+        parts.append("CAMPAIGN BRIEF:\n" + str(camp["brief"]).strip())
+    if camp.get("banned_words"):
+        parts.append("BANNED WORDS: " + ", ".join(camp["banned_words"]))
+    if taste:
+        from .taste import load, taste_section
+        sec = taste_section(load(cfg), cfg.get("niche"))
+        if sec:
+            parts.append(sec)
+    return parts
+
+
+def judge_extras(cfg: dict) -> str:
+    """Optional moment fields the judge may add: headline always, cold_open / loop when on."""
+    out = ['Optional "headline": up to 6 words shown on screen for the first seconds (when headlines are on): '
+           "a curiosity hook, not a spoiler, no clickbait lies."]
+    if feature_mode(cfg, "cold_open") == "auto":
+        out.append(COLD_OPEN_RULE.lstrip("- "))
+    if feature_mode(cfg, "loop_endings") == "auto":
+        out.append(LOOP_RULE.lstrip("- "))
+    return "\n".join(out)
+
+
+def critic_questions(cfg: dict) -> str:
+    q = CRITIC_QUESTIONS
+    if feature_mode(cfg, "cold_open") == "auto":
+        q += ("\n(6) If it has a cold_open: is that the strongest line, and does the clip still make sense "
+              "after the cut back to its start? If not, drop it (\"cold_open\": null) or move it.")
+    return q
+
+
+def build_judge_prompt(recs: list[dict], cfg: dict) -> str:
+    parts = [JUDGE_PROMPT.format(niche=cfg.get("niche") or "long-form"),
+             JUDGE_RUBRIC.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]), judge_extras(cfg)]
+    parts += _brief_parts(cfg, taste=True)
+    parts.append("CANDIDATES:\n\n" + "\n\n".join(format_candidate(r) for r in recs))
+    parts.append("Reply with ONLY the JSON array, one object per candidate.")
+    return "\n\n".join(parts)
+
+
+def _ask_json(caller, prompt: str, what: str) -> list[dict]:
+    """caller(prompt) -> parsed JSON objects, with one stricter retry. [] if still unreadable."""
+    for attempt in range(2):
+        reply = caller(prompt if attempt == 0 else prompt + "\n\nIMPORTANT: output must be valid JSON only.")
+        try:
+            return parse_json_objects(reply)
+        except ValueError as e:
+            log(f"Couldn't read the AI's {what} ({e})" + ("; retrying once." if attempt == 0 else "; skipping it."))
+    return []
+
+
+def judge_candidates(recs: list[dict], cfg: dict, caller, batch: int = JUDGE_BATCH) -> dict[int, dict]:
+    """Phase 1: rubric scores for every candidate. {id: judgment with our own 'total'}."""
+    has_brief = bool((cfg.get("campaign") or {}).get("brief"))
+    by_id = {r["id"]: r for r in recs}
+    out: dict[int, dict] = {}
+    for i in range(0, len(recs), batch):
+        part = recs[i:i + batch]
+        log(f"Judging candidates {i + 1}-{i + len(part)} of {len(recs)}...")
+        for j in _ask_json(caller, build_judge_prompt(part, cfg), "scores"):
+            cid = _cand_id(j.get("id"))
+            if cid not in by_id or cid in out:
+                continue
+            j = dict(j, id=cid)
+            j["model_total"] = _num(j.get("total"))
+            j["total"] = rubric_total(j, has_brief)
+            out[cid] = j
+    return out
+
+
+def _pair_text(rec: dict, j: dict | None) -> str:
+    a, b = _clip_bounds(rec, j)
+    words = " ".join(s["text"] for s in (rec.get("sentences") or []) if a - 0.5 <= s["t"] <= b) or rec["text"]
+    return f"[{a:.1f} - {b:.1f}] {words}"
+
+
+def pairwise(rec_a: dict, rec_b: dict, caller, ja: dict | None = None, jb: dict | None = None) -> tuple[int | None, list]:
+    """Phase 2: ask twice with A/B swapped. Returns (winner id or None when the two orders
+    disagree or a reply is unreadable, [the two raw answers])."""
+    answers = []
+    for first, second in ((rec_a, rec_b), (rec_b, rec_a)):
+        prompt = (PAIRWISE_PROMPT + f"\n\nCLIP A:\n{_pair_text(first, ja if first is rec_a else jb)}"
+                  f"\n\nCLIP B:\n{_pair_text(second, jb if second is rec_b else ja)}\n\nReply with ONLY the JSON object.")
+        got = _ask_json(caller, prompt, "comparison")
+        w = str((got[0] if got else {}).get("winner", "")).strip().upper()[:1]
+        answers.append(w)
+    first_pick = rec_a["id"] if answers[0] == "A" else rec_b["id"] if answers[0] == "B" else None
+    second_pick = rec_b["id"] if answers[1] == "A" else rec_a["id"] if answers[1] == "B" else None
+    return (first_pick if first_pick is not None and first_pick == second_pick else None), answers
+
+
+def tie_break(ranked: list[int], judged: dict[int, dict], by_id: dict[int, dict], caller, n: int,
+              max_pairs: int = PAIRWISE_MAX) -> tuple[list[int], list[dict]]:
+    """One pass down the top ~2n: neighbours within 1 point are compared head to head, and
+    the lower one moves up only if it wins in both orders (its score then becomes 0.1 above
+    the loser's, as "rank_total", so later sorting by score keeps the new order)."""
+    order = list(ranked)
+    log_rows: list[dict] = []
+    top = min(len(order), 2 * n)
+    for i in range(top - 1):
+        if len(log_rows) >= max_pairs:
+            break
+        a, b = order[i], order[i + 1]
+        if judged[a]["total"] - judged[b]["total"] > 1.0:
+            continue
+        win, answers = pairwise(by_id[a], by_id[b], caller, judged[a], judged[b])
+        log_rows.append({"a": a, "b": b, "answers": answers, "winner": win})
+        if win == b:
+            order[i], order[i + 1] = b, a
+            judged[b]["rank_total"] = round(judged[a].get("rank_total", judged[a]["total"]) + 0.1, 2)
+    return order, log_rows
+
+
+def _clip_bounds(rec: dict, j: dict | None, start_key: str = "suggested_start",
+                 end_key: str = "suggested_end") -> tuple[float, float]:
+    """The judge's start/end when they make sense (inside the window and its context, end
+    after start), else the window's own."""
+    lo = (rec["context_before"][0]["t"] if rec.get("context_before") else rec["start"]) - 1.0
+    hi = rec["end"] + 11.0   # candidate_record shows 10 s after
+    a, b = rec["start"], rec["end"]
+    if j:
+        s, e = _num(j.get(start_key)), _num(j.get(end_key))
+        if s is not None and lo <= s < b:
+            a = s
+        if e is not None and a < e <= hi:
+            b = e
+    return a, b
+
+
+def _to_moment(rec: dict, j: dict) -> dict:
+    a, b = _clip_bounds(rec, j)
+    caps = j.get("captions") or []
+    m = {"start": round(a, 2), "end": round(b, 2), "title": str(j.get("title") or "").strip(),
+         "score": round(max(1.0, j.get("rank_total", j["total"])), 1), "reason": str(j.get("reason") or "").strip(),
+         "captions": [caps] if isinstance(caps, str) else list(caps)[:3], "candidate": rec["id"],
+         "rubric": {key: _num(j.get(key)) for key in RUBRIC_WEIGHTS}}
+    segs = _parse_segments(j.get("segments"))
+    if segs and len(segs) > 1:
+        m["segments"] = [[round(s, 2), round(e, 2)] for s, e in segs]
+        m["start"], m["end"] = m["segments"][0][0], m["segments"][-1][1]
+    # Optional fields, validated later by snap_moments (and ignored there when their setting is off).
+    if str(j.get("headline") or "").strip():
+        m["headline"] = str(j["headline"]).strip()
+    if j.get("cold_open"):
+        m["cold_open"] = j["cold_open"]
+    if _truthy(j.get("loop")):
+        m["loop"] = True
+    return m
+
+
+def build_critic_prompt(moms: list[dict], by_id: dict[int, dict], cfg: dict) -> str:
+    parts = [CRITIC_PROMPT.format(questions=critic_questions(cfg))] + _brief_parts(cfg)
+    clips = []
+    for m in moms:
+        rec = by_id[m["candidate"]]
+        spans = moment_spans(m)
+        inside = [s for s in (rec.get("context_before") or []) + (rec.get("sentences") or []) +
+                  (rec.get("context_after") or []) if any(a - 0.5 <= s["t"] < b for a, b in spans)]
+        head = (f"#{rec['id']} clip " + " + ".join(f"[{a:.1f} - {b:.1f}]" for a, b in spans) +
+                (" (joined)" if len(spans) > 1 else "") + f" \"{m['title']}\"" +
+                (f" cold_open {m['cold_open']}" if m.get("cold_open") else "") + (" loop" if m.get("loop") else ""))
+        clips.append(head + "\n" + format_candidate(rec).split("\n", 1)[1] +
+                     "\n  (the clip plays: " + " ".join(f"[{s['t']:.1f}] {s['text']}" for s in inside) + ")")
+    parts.append("CLIPS (with their context):\n\n" + "\n\n".join(clips))
+    parts.append("Reply with ONLY the JSON array, one object per clip.")
+    return "\n\n".join(parts)
+
+
+def _apply_fix(m: dict, rec: dict, v: dict) -> None:
+    """Apply a critic 'fix' to moment m: new_segments (joined), or new_start/new_end (one
+    stretch; on a joined clip they move its outer edges), and a moved or dropped cold_open.
+    Nonsense times are ignored."""
+    if "cold_open" in v:
+        if v["cold_open"]:
+            m["cold_open"] = v["cold_open"]
+        else:
+            m.pop("cold_open", None)
+    segs = _parse_segments(v.get("new_segments"))
+    if segs and len(segs) > 1:
+        m["segments"] = [[round(s, 2), round(e, 2)] for s, e in segs]
+        m["start"], m["end"] = m["segments"][0][0], m["segments"][-1][1]
+        return
+    ns, ne = (segs[0] if segs else (_num(v.get("new_start")), _num(v.get("new_end"))))
+    if m.get("segments") and not segs:
+        first, last = m["segments"][0], m["segments"][-1]
+        if ns is not None and ns < first[1] - 1:
+            first[0] = round(ns, 2)
+        if ne is not None and ne > last[0] + 1:
+            last[1] = round(ne, 2)
+        m["start"], m["end"] = first[0], last[1]
+        return
+    if ns is None and ne is None:
+        return
+    m.pop("segments", None)
+    a, b = _clip_bounds(rec, {"suggested_start": m["start"] if ns is None else ns,
+                              "suggested_end": m["end"] if ne is None else ne})
+    m["start"], m["end"] = round(a, 2), round(b, 2)
+
+
+def critic_pass(moms: list[dict], pool: list[int], judged: dict[int, dict], by_id: dict[int, dict],
+                cfg: dict, caller, rounds: int = CRITIC_ROUNDS) -> tuple[list[dict], list[dict]]:
+    """Phase 3: the critic reviews the picks; fixes are applied, and a 'replace' promotes the
+    next-best candidate that doesn't overlap, which is critiqued in the next round (max
+    `rounds`; after the last one a replacement is used unreviewed)."""
+    chosen = list(moms)
+    used = {m["candidate"] for m in moms}
+    review = [m["candidate"] for m in moms]
+    notes: list[dict] = []
+
+    def promote() -> dict | None:
+        for cid in pool:
+            if cid in used:
+                continue
+            m = _to_moment(by_id[cid], judged[cid])
+            if any(spans_overlap(m, c) for c in chosen):
+                continue
+            used.add(cid)
+            return m
+        return None
+
+    for rnd in range(1, rounds + 1):
+        if not review:
+            break
+        todo = [m for m in chosen if m["candidate"] in review]
+        log(f"Critic round {rnd}: reviewing {len(todo)} clip(s)...")
+        verdicts = {_cand_id(v.get("id")): v for v in _ask_json(caller, build_critic_prompt(todo, by_id, cfg), "review")}
+        review = []
+        for m in todo:
+            v = verdicts.get(m["candidate"]) or {"verdict": "keep", "problem": "(no review returned)"}
+            verdict = str(v.get("verdict", "keep")).lower().strip()
+            note = {"round": rnd, "id": m["candidate"], "verdict": verdict, "problem": str(v.get("problem") or "")}
+            if verdict == "fix":
+                _apply_fix(m, by_id[m["candidate"]], v)
+                note["applied"] = [m["start"], m["end"]] + ([m["segments"]] if m.get("segments") else [])
+                if note["problem"]:
+                    m["reason"] = (m["reason"] + f" | critic fixed: {note['problem']}").strip(" |")
+            elif verdict == "replace":
+                chosen.remove(m)
+                new = promote()
+                note["replaced_by"] = new["candidate"] if new else None
+                if new:
+                    chosen.append(new)
+                    if rnd < rounds:
+                        review.append(new["candidate"])
+                    else:
+                        new["reason"] = (new["reason"] + " | (replacement, not reviewed by the critic)").strip(" |")
+            notes.append(note)
+    chosen.sort(key=lambda m: -m["score"])
+    return chosen, notes
+
+
+def judge_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str, caller=None,
+               signals: dict | None = None, topics: dict | None = None, report: dict | None = None,
+               k: int | None = None) -> list[dict]:
+    """Candidates -> rubric judging -> pairwise tie-breaks -> critic. caller(prompt) -> str can
+    be injected for testing. `report` (a dict) is filled with every phase's results."""
+    from .transcribe import all_words
+    caller = caller or (lambda pr: call_llm(pr, cfg, provider))
+    words = all_words(transcript)
+    k = k or max(30, 3 * n)
+    cands = generate_candidates(transcript, loud, signals, cfg, k=k, topics=topics)
+    recs = [candidate_record(c, words) for c in cands]
+    by_id = {r["id"]: r for r in recs}
+    judged = judge_candidates(recs, cfg, caller)
+    if not judged:
+        raise ValueError("the AI returned no usable scores")
+    ranked = sorted(judged, key=lambda cid: (-judged[cid]["total"], cid))
+    ranked, pairs = tie_break(ranked, judged, by_id, caller, n)
+    chosen: list[dict] = []
+    for cid in ranked:
+        if len(chosen) >= n:
+            break
+        m = _to_moment(by_id[cid], judged[cid])
+        if not any(spans_overlap(m, c) for c in chosen):
+            chosen.append(m)
+    chosen, notes = critic_pass(chosen, ranked, judged, by_id, cfg, caller)
+    for m in chosen:
+        if not m["title"]:
+            m["title"] = _title(by_id[m["candidate"]]["text"])
+    if report is not None:
+        report.update({"version": 1, "provider": provider, "candidates": len(recs),
+                       "judged": [judged[cid] for cid in ranked], "pairwise": pairs, "critic": notes,
+                       "picked": [m["candidate"] for m in chosen]})
+    log(f"Judged {len(judged)} candidates, {len(pairs)} tie-break(s), "
+        f"{sum(1 for x in notes if x['verdict'] != 'keep')} critic change(s).")
+    return chosen
+
+
+def selection_style(cfg: dict) -> str:
+    """judge (candidates -> rubric -> tie-breaks -> critic) or oneshot (one prompt per chunk)."""
+    v = str((cfg.get("ai") or {}).get("selection", "judge")).lower()
+    return "oneshot" if v in ("oneshot", "one-shot", "one_shot", "simple") else "judge"
+
+
 def pick_moments(transcript: dict, loud: dict, cfg: dict, n: int, mode: str,
-                 signals: dict | None = None, topics: dict | None = None) -> list[dict]:
+                 signals: dict | None = None, topics: dict | None = None, report: dict | None = None) -> list[dict]:
     mode = (mode or "heuristic").lower()
     if mode == "heuristic":
         return heuristic_pick(transcript, loud, cfg, n, signals, topics)
     try:
+        if selection_style(cfg) == "judge":
+            return judge_pick(transcript, loud, cfg, n, mode, signals=signals, topics=topics, report=report)
         return llm_pick(transcript, loud, cfg, n, mode, signals=signals)
     except ValueError as e:
         log(f"AI selection failed ({e}); using the no-AI heuristic instead.")
