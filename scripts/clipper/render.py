@@ -152,20 +152,22 @@ def face_crop_x_expr(track: dict, src_w: int, crop_w: int, dur: float, min_shot:
 
 def track_keeps(video: str, groups: list[list[tuple[float, float]]], src_w: int, src_h: int, cfg: dict) -> dict:
     """face_track over each segment, with sample times moved onto the clip timeline
-    (samples inside cut pieces are dropped)."""
+    (samples inside cut pieces are dropped). Groups may cover the same source time (a cold
+    open repeats a line), so each group is mapped on its own."""
     keeps = [k for g in groups for k in g]
     if len(keeps) == 1:
         return face_track(video, keeps[0][0], keeps[0][1], src_w, src_h, cfg)
-    xs, weighted, total = [], 0.0, 0.0
+    xs, weighted, total, offset = [], 0.0, 0.0, 0.0
     for g in groups:
         a, b = g[0][0], g[-1][1]
         tr = face_track(video, a, b, src_w, src_h, cfg)
         weighted += tr["ratio"] * (b - a)
         total += b - a
         for t_rel, x in tr["xs"]:
-            t = out_time(a + t_rel, keeps)
+            t = out_time(a + t_rel, g)
             if t is not None:
-                xs.append((t, x))
+                xs.append((offset + t, x))
+        offset += kept_seconds(g)
     return {"ratio": weighted / total if total else 0.0, "xs": sorted(xs)}
 
 
@@ -327,8 +329,9 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         groups = [snap_keeps(g, fps) for g in plan_keeps(words, m, cfg)]
         keeps = [k for g in groups for k in g]
         dur = kept_seconds(keeps)
-        spans = m.get("segments") or [[m["start"], m["end"]]]
+        spans = (m.get("segments") or [[m["start"], m["end"]]]) + ([m["cold_open"]] if m.get("cold_open") else [])
         cut = sum(b - a for a, b in spans) - dur
+        co_dur = kept_seconds(groups[0]) if m.get("cold_open") else 0.0
         zoom = 1.0 + rng.uniform(0, max(0.0, float(var.get("zoom_max", 1.04)) - 1.0)) if use_var else 1.0
         size = float(cap_cfg.get("font_size", 82))
         pos_y = float(cap_cfg.get("position_y", 0.70))
@@ -338,7 +341,13 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         ass_name = ass_text = None
         if cap_cfg.get("enabled", True):
             ass_name = f"{name}.ass"
-            ass_text = write_ass(work / ass_name, remap_words(words, keeps), 0.0, dur, cap_cfg,
+            cap_words = remap_words(words, keeps)
+            if co_dur:
+                # The line after the cold open's hard cut always starts a new caption.
+                nxt = next((w for w in cap_words if w["start"] >= co_dur - 1e-3), None)
+                if nxt:
+                    nxt["line_break"] = True
+            ass_text = write_ass(work / ass_name, cap_words, 0.0, dur, cap_cfg,
                                  font_size=size, position_y=pos_y).read_text(encoding="utf-8")
         fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
         sidecar = work / f"{name}.render.json"
@@ -364,7 +373,9 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                         note = f"face tracked in {track['ratio']:.0%} of frames"
             if out.exists():
                 log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
-            how = [mode] + ([note] if note else []) + ([f"{len(groups)} parts joined"] if len(groups) > 1 else []) \
+            parts = len(groups) - (1 if co_dur else 0)
+            how = [mode] + ([note] if note else []) + ([f"{parts} parts joined"] if parts > 1 else []) \
+                + ([f"cold open +{co_dur:.1f}s"] if co_dur else []) \
                 + ([f"tightened -{cut:.1f}s"] if cut >= 0.05 else [])
             log(f"[{i}/{len(moments)}] Rendering {out.name} ({dur:.0f}s, {', '.join(how)})")
             if encoder is None:
@@ -408,5 +419,6 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         results.append({**m, "file": f"clips/{out.name}", "reframe": mode, "reframe_note": note,
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
+                        **({"cold_open_seconds": round(co_dur, 2)} if co_dur else {}),
                         "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})
     return results

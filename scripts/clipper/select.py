@@ -40,6 +40,30 @@ start/end are seconds in the video (decimals ok). score is 1-10.
 To join parts of the video into one clip, add "segments": [[754.2, 770.0], [842.5, 861.0]]
 (up to 3, in time order); start/end are then the first segment's start and the last one's end."""
 
+# Extra rules, shown only when the matching setting is "auto".
+COLD_OPEN_RULE = (
+    "- Cold open (optional): if the best line is more than 5 seconds in and the clip can't simply start "
+    "there, add \"cold_open\": [start, end] (2-6 s around that line, inside the clip). The clip then opens "
+    "with that line, hard-cuts back to the beginning and plays in full, so the line is heard twice.")
+
+# Cold open: the repeated line's length, and how far into the clip it must start to be worth it.
+COLD_OPEN_MIN, COLD_OPEN_MAX = 2.0, 6.0
+COLD_OPEN_MIN_OFFSET = 3.0
+
+
+def feature_mode(cfg: dict, key: str) -> str:
+    """'auto' or 'off' for a setting like cold_open (YAML turns a bare off/on into False/True)."""
+    v = str(cfg.get(key) if cfg.get(key) is not None else "off").strip().lower()
+    return "auto" if v in ("auto", "on", "true", "yes", "1") else "off"
+
+
+def selection_rules(cfg: dict) -> str:
+    """SELECTION_RULES for this config, plus the cold-open rule when it is on."""
+    rules = SELECTION_RULES.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"])
+    if feature_mode(cfg, "cold_open") == "auto":
+        rules += COLD_OPEN_RULE + "\n"
+    return rules
+
 # Every weight the no-AI heuristic uses, in one place. A candidate clip's score is the sum of
 # weight x feature. Features marked [signals] come from signals.json and are 0 without it.
 HEURISTIC_WEIGHTS = {
@@ -262,6 +286,69 @@ def _snap_segments(segs, words, lo, hi, max_s, k, warnings) -> list[tuple[int, i
     return out
 
 
+def _snap_cold_open(raw, words: list[dict], spans: list[list[float]], k: int,
+                    warnings: list[str]) -> list[float] | None:
+    """Snap a cold_open [start, end] to word boundaries inside the clip, 2-6 s long.
+    Returns [start, end] in video seconds, or None (with a warning) when it can't be used."""
+    s, e = raw
+    mid = (s + e) / 2
+    pos = next((i for i, (a, b) in enumerate(spans) if a <= mid <= b), None)
+    if pos is None:
+        warnings.append(f"Moment {k + 1}: cold_open {fmt_time(s)}-{fmt_time(e)} isn't inside the clip; ignored.")
+        return None
+    lo, hi = spans[pos]
+    inside = [i for i, w in enumerate(words) if w["start"] >= lo - 0.01 and w["end"] <= hi + 0.01]
+    if not inside:
+        return None
+    first, last = inside[0], inside[-1]
+
+    def bounds(i, j):
+        a, b = _bounds(words, i, j, pad_before=0.1, pad_after=0.25)
+        return max(a, lo), min(b, hi)
+
+    si = min(max(_start_index(words, max(s, lo), search=1.0), first), last)
+    ei = min(max(_end_index(words, min(e, hi), search=1.0), si), last)
+    a, b = bounds(si, ei)
+    if b - a > COLD_OPEN_MAX:
+        fit = [j for j in range(si, ei + 1) if bounds(si, j)[1] - a <= COLD_OPEN_MAX]
+        ends = [j for j in fit if _is_sentence_end(words, j) and bounds(si, j)[1] - a >= COLD_OPEN_MIN]
+        ei = ends[-1] if ends else (fit[-1] if fit else si)
+        a, b = bounds(si, ei)
+    while b - a < COLD_OPEN_MIN and ei < last and bounds(si, ei + 1)[1] - a <= COLD_OPEN_MAX:
+        ei += 1
+        a, b = bounds(si, ei)
+    if not COLD_OPEN_MIN - 0.01 <= b - a <= COLD_OPEN_MAX + 0.01:
+        warnings.append(f"Moment {k + 1}: cold_open must be {COLD_OPEN_MIN:.0f}-{COLD_OPEN_MAX:.0f}s of speech "
+                        f"inside the clip (got {b - a:.1f}s); ignored.")
+        return None
+    offset = sum(y - x for x, y in spans[:pos]) + a - lo
+    if offset < COLD_OPEN_MIN_OFFSET:
+        warnings.append(f"Moment {k + 1}: cold_open starts {offset:.1f}s into the clip, which already opens "
+                        "with that line; ignored.")
+        return None
+    return [round(a, 2), round(b, 2)]
+
+
+def _add_cold_open(m: dict, rec: dict, words: list[dict], cold_on: bool, ignored: dict, k: int,
+                   warnings: list[str]) -> None:
+    """Validate m's cold_open against the snapped clip and store it in rec (its length is
+    added to the duration: the line plays twice)."""
+    raw = m.get("cold_open")
+    if not raw:
+        return
+    span = _parse_segments([raw]) if isinstance(raw, (list, tuple, dict)) else None
+    if not span:
+        warnings.append(f"Moment {k + 1}: cold_open should be [start, end]; ignored.")
+        return
+    if not cold_on:
+        ignored["cold_open"] += 1
+        return
+    co = _snap_cold_open(span[0], words, moment_spans(rec), k, warnings)
+    if co:
+        rec["cold_open"] = co
+        rec["duration"] = round(rec["duration"] + co[1] - co[0], 2)
+
+
 def _moment_record(m: dict, a: float, b: float, duration: float, text: str, banned: list[str],
                    warnings: list[str], segments: list | None = None) -> dict:
     hits = [bw for bw in banned if re.search(r"\b" + re.escape(bw) + r"\b", text.lower())]
@@ -292,6 +379,8 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
     min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
     banned = [b.lower() for b in (cfg.get("campaign") or {}).get("banned_words") or [] if b]
     lo, hi = (window or [words[0]["start"], words[-1]["end"]])
+    cold_on = feature_mode(cfg, "cold_open") == "auto"
+    ignored = {"cold_open": 0}
     cleaned = []
     for k, m in enumerate(moments):
         try:
@@ -320,6 +409,7 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             text = " … ".join(" ".join(w["word"] for w in words[si:ei + 1]) for si, ei, _, _ in parts)
             cleaned.append(_moment_record(m, parts[0][2], parts[-1][3], total, text, banned, warnings,
                                           segments=[[round(a, 2), round(b, 2)] for _, _, a, b in parts]))
+            _add_cold_open(m, cleaned[-1], words, cold_on, ignored, k, warnings)
             continue
         s, e = max(s, lo), min(e, hi)
         if e - s < 2:
@@ -348,6 +438,10 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
                 warnings.append(f"Moment {k + 1} ({fmt_time(a)}) is only {b - a:.0f}s (min {min_s:.0f}s); kept anyway.")
         text = " ".join(w["word"] for w in words[si:ei + 1])
         cleaned.append(_moment_record(m, a, b, b - a, text, banned, warnings))
+        _add_cold_open(m, cleaned[-1], words, cold_on, ignored, k, warnings)
+    if ignored["cold_open"]:
+        warnings.append(f"{ignored['cold_open']} moment(s) have a cold_open but cold_open is off in the "
+                        "settings; ignored (set cold_open: auto to use them).")
     cleaned.sort(key=lambda x: -x["score"])
     chosen: list[dict] = []
     for m in cleaned:
@@ -590,6 +684,9 @@ def parse_llm_json(text: str) -> list[dict]:
               "reason": item.get("reason") or item.get("why") or "", "captions": caps}
         if segs:
             mo["segments"] = [list(x) for x in segs]
+        co = _parse_segments([item["cold_open"]]) if isinstance(item.get("cold_open"), (list, tuple, dict)) else None
+        if co:
+            mo["cold_open"] = list(co[0])
         out.append(mo)
     if not out:
         raise ValueError("JSON had no usable moments")
@@ -600,7 +697,7 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
     camp = cfg.get("campaign") or {}
     parts = [f"You are an expert short-form video editor picking the {n} best viral clips from a "
              f"{cfg.get('niche') or 'video'} transcript for TikTok, Reels and Shorts.",
-             SELECTION_RULES.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"])]
+             selection_rules(cfg)]
     if camp.get("brief"):
         parts.append("CAMPAIGN BRIEF (follow it):\n" + str(camp["brief"]).strip())
     if camp.get("banned_words"):

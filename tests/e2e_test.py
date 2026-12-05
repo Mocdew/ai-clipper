@@ -431,6 +431,44 @@ def main() -> int:
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
 
+    print("\n[16] cold open")
+    from clipper.render import snap_keeps
+    from clipper.tighten import kept_seconds, plan_keeps
+    words3 = [w for s_ in json.loads((folder / "transcript.json").read_text(encoding="utf-8"))["segments"]
+              for w in s_["words"]]
+    mp4 = folder / "moments_cold.json"
+    mp4.write_text(json.dumps([
+        {"start": 10.0, "end": 41.0, "cold_open": [24.0, 28.5], "title": "Cold open", "score": 9,
+         "captions": ["a", "b", "c"]},
+    ]), encoding="utf-8")
+    yaml_path.write_text(yaml_before + "cold_open: auto\n", encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
+    yaml_path.write_text(yaml_before, encoding="utf-8")
+    check("cold open +" in p.stdout, "render log mentions the cold open")
+    cl = {c["title"]: c for c in check_outputs(folder, 1, "cold open")}
+    co = cl.get("Cold open")
+    check(bool(co) and bool(co.get("cold_open")), f"cold open kept in clips.json ({co and co.get('cold_open')})")
+    if co and co.get("cold_open"):
+        a_, b_ = co["cold_open"]
+        groups = [snap_keeps(g, 30) for g in plan_keeps(words3, co, {"tighten": {}})]
+        co_len = kept_seconds(groups[0])
+        main_len = kept_seconds([k for g in groups[1:] for k in g])
+        info = probe(folder / co["file"])
+        got = float(info["format"]["duration"])
+        check(abs(got - (main_len + co_len)) <= 0.15,
+              f"cold-open clip = clip {main_len:.2f}s + cold open {co_len:.2f}s (file {got:.2f}s)")
+        check(abs(co_len - (b_ - a_)) <= 0.1 and abs(co.get("cold_open_seconds", 0) - co_len) <= 0.05,
+              f"cold open is {co_len:.2f}s ({a_}-{b_}), cold_open_seconds {co.get('cold_open_seconds')}")
+        sd = {s_["codec_type"]: float(s_.get("duration") or got) for s_ in info["streams"]}
+        check(abs(sd.get("video", 0) - sd.get("audio", 0)) <= 0.1,
+              f"cold open: audio and video lengths match ({sd.get('video')} / {sd.get('audio')})")
+        ass = (folder / "work" / (Path(co["file"]).stem + ".ass")).read_text(encoding="utf-8")
+        hits = [int(h) * 3600 + int(m_) * 60 + float(s_) for h, m_, s_, txt in
+                _re.findall(r"Dialogue: 0,(\d+):(\d+):(\d+\.\d+),[^\n]*?,,(.*)", ass) if "NOBODY" in txt]
+        check(any(t < 0.5 for t in hits) and any(t > co_len for t in hits),
+              f"the repeated line is captioned twice (at the start and again after {co_len:.1f}s)")
+        frame(folder / co["file"], 0.5, shots / "cold_open.png")
+
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
     for f in failures:

@@ -114,6 +114,11 @@ Add `--force` only to redo everything.
   3 segments into one clip with `"segments"` (below). Only do it when the joined clip reads
   naturally with no missing context, and say so in `reason`. The total length must still be
   within min/max.
+- **Cold open (only when the rules printed by `transcript --rules` mention it, i.e.
+  `cold_open: auto`):** if the best line is more than 5 s into the clip and the clip can't
+  simply start there (the setup is needed), add `"cold_open": [start, end]` (2-6 s around
+  that line, inside the clip). The clip opens with that line, hard-cuts back to the start
+  and plays in full, so the line is heard twice. Use it rarely, for a genuinely great line.
 - **Fillers and pauses are cut automatically** ("um", "uh", "you know" between pauses, and
   pauses longer than ~0.45 s), so don't skip a great moment because the speaker hesitates.
 - **Captions:** 3 distinct variants per clip, each with a different wording and angle
@@ -141,6 +146,15 @@ start and the last one's end:
    "captions": ["...", "...", "..."]}
 ```
 
+With a cold open (only when that setting is on):
+
+```json
+  {"start": 1210.0, "end": 1248.5, "cold_open": [1231.2, 1235.0],
+   "title": "She quit on live TV", "score": 9,
+   "reason": "Best line is 21 s in but needs the setup: cold open on it",
+   "captions": ["...", "...", "..."]}
+```
+
 `start`/`end` are seconds in the video (convert `[1:02:03]` to 3723). `score` is 1-10.
 Titles are short (they become file names). Pick exactly N unless the video doesn't have N
 good moments; then pick fewer and say why.
@@ -155,7 +169,9 @@ banned word). If a moment was dropped and the user wanted N clips, pick a replac
 update moments.json and render again (finished clips are cached).
 
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
-The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
+The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`), and
+`cold open +3.8s` for clips with one. A `cold_open` is dropped with a `WARNING:` when
+`cold_open` is off, or when it doesn't fit (outside the clip, in its first 3 s, or not 2-6 s long).
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.

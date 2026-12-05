@@ -142,6 +142,16 @@ tighten:
   protect_first_seconds: 0
 
 # ---------------------------------------------------------------------
+# Cold open (off unless you turn it on)
+# ---------------------------------------------------------------------
+# Cold open: the clip starts with its strongest line (2-6 seconds from
+# later in the clip), hard-cuts back to the beginning and then plays in
+# full, so that line is heard twice. The clip gets 2-6 s longer.
+#   auto = the AI may add one when the best line is more than 5 s in
+#   off  = never (any "cold_open" in moments.json is ignored)
+cold_open: off
+
+# ---------------------------------------------------------------------
 # Anti-spam variation
 # ---------------------------------------------------------------------
 # Platforms flag accounts that post identical-looking templates. When on,

@@ -175,7 +175,7 @@ def cmd_status(a) -> int:
 
 
 def cmd_transcript(a) -> int:
-    from .select import MARKS_LEGEND, SELECTION_RULES, chunk_lines, format_line, transcript_lines
+    from .select import MARKS_LEGEND, chunk_lines, format_line, selection_rules, transcript_lines
     f = _folder(a.folder)
     cfg = _cfg(a, f)
     trans = read_json(f / "transcript.json")
@@ -209,8 +209,7 @@ def cmd_transcript(a) -> int:
         if camp.get("banned_words"):
             print("# BANNED WORDS: " + ", ".join(camp["banned_words"]))
         if a.rules:
-            print("#\n" + "\n".join("# " + r for r in SELECTION_RULES.format(
-                min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]).splitlines()))
+            print("#\n" + "\n".join("# " + r for r in selection_rules(cfg).splitlines()))
         print("# Times are seconds in the video as [mm:ss] / [h:mm:ss]. " + MARKS_LEGEND + ".")
     for i in idx:
         ch = chunks[i]
@@ -241,7 +240,8 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     if getattr(a, "dry_run", False):
         for m in clean:
             when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (m.get("segments") or [[m["start"], m["end"]]]))
-            print(f"{when} ({m['duration']:.0f}s) {m['score']} {m['title']}")
+            extra = f", cold open {fmt_time(m['cold_open'][0])}" if m.get("cold_open") else ""
+            print(f"{when} ({m['duration']:.0f}s{extra}) {m['score']} {m['title']}")
         return {"clips": clean}
     if getattr(a, "force", False):
         for old in (f / "clips").glob("*.mp4"):
@@ -259,6 +259,7 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     for i, c in enumerate(rendered, 1):
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
         tight = f", tightened -{c['tightened_seconds']:.1f}s" if c.get("tightened_seconds", 0) >= 0.05 else ""
+        tight += f", cold open +{c['cold_open_seconds']:.1f}s" if c.get("cold_open_seconds") else ""
         print(f"  {i:02d}. [{c['score']}] {c['title']}  ({when}, {c['duration']:.0f}s{tight}, {c['reframe']}) - {c['reason']}")
     print(f"Review: {f / 'review.html'}")
     print(f"Queue:  {f / 'post_queue.csv'}")

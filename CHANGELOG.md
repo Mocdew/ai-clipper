@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Cold open (`cold_open: auto`, off by default): a moment can add `"cold_open": [start, end]`,
+  a 2-6 s line from inside the clip that plays first, then a hard cut to the clip's start
+  (the line is heard twice). Snapped to word boundaries; ignored with a warning when it is
+  outside the clip, in its first 3 s, or can't be 2-6 s. Rendered as one more joined part;
+  captions show the line twice, with a new caption line after the cut.
+- The selection rules (`transcript --rules`, the LLM prompt) describe `cold_open` only when
+  the setting is on.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to

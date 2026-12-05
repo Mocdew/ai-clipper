@@ -45,7 +45,7 @@ def group_lines(words: list[dict], per_line: int, pause: float) -> list[list[dic
     lines, cur = [], []
     for w in words:
         if cur and (len(cur) >= per_line or w["start"] - cur[-1]["end"] > pause
-                    or re.search(r"[.!?]$", cur[-1]["word"])):
+                    or re.search(r"[.!?]$", cur[-1]["word"]) or w.get("line_break")):
             lines.append(cur)
             cur = []
         cur.append(w)
