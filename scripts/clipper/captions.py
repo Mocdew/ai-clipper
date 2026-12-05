@@ -41,6 +41,52 @@ def _clean(word: str, upper: bool) -> str:
     return w.upper() if upper else w
 
 
+def _is_number(tok: str) -> bool:
+    """A token that reads as a number: 100, 1,000, 3.5, $50, 20%."""
+    t = tok.strip().lstrip("$€£").rstrip("%,.")
+    t = t.replace(",", "")
+    if not t or not any(ch.isdigit() for ch in t):
+        return False
+    try:
+        float(t)
+    except ValueError:
+        return False
+    return True
+
+
+def _keyword_color_and_words(style: dict) -> tuple[str | None, set[str]]:
+    """(ASS color, lowercase keywords) for keyword highlighting.
+
+    Returns (None, set()) when `keyword_color` is unset or empty, so the
+    default look is unchanged unless the user opts in.
+    """
+    raw = (style or {}).get("keyword_color") or ""
+    if not str(raw).strip():
+        return None, set()
+    words = {str(w).strip().lower() for w in (style.get("keywords") or []) if str(w).strip()}
+    return _ass_color(str(raw)), words
+
+
+def _is_keyword(tok: str, keywords: set[str]) -> bool:
+    """A number, or a whole-word, case-insensitive match against `keywords`
+    (punctuation around the word is ignored: "money," matches "money")."""
+    stripped = re.sub(r"^[^\w]+|[^\w]+$", "", tok.lower())
+    return bool(stripped) and (stripped in keywords or _is_number(tok))
+
+
+def _color_keywords(toks: list[str], kw_c: str | None, base_c: str, keywords: set[str]) -> str:
+    """Join tokens, wrapping numbers and keyword words in the keyword color."""
+    if kw_c is None:
+        return " ".join(toks)
+    parts = []
+    for tok in toks:
+        if _is_keyword(tok, keywords):
+            parts.append(r"{\c" + kw_c + "}" + tok + r"{\c" + base_c + "}")
+        else:
+            parts.append(tok)
+    return " ".join(parts)
+
+
 def group_lines(words: list[dict], per_line: int, pause: float) -> list[list[dict]]:
     lines, cur = [], []
     for w in words:
@@ -68,6 +114,7 @@ def build_ass(words: list[dict], clip_start: float, clip_end: float, style: dict
     upper = bool(st.get("uppercase", True))
     base_c = _ass_color(st.get("color", "#FFFFFF"))
     hi_c = _ass_color(st.get("highlight_color", "#FFE600"))
+    kw_c, keywords = _keyword_color_and_words(st)
     boxed = bool(st.get("box", False))
     border_style = 3 if boxed else 1
     outline_color = st.get("outline_color", "#000000")
@@ -106,7 +153,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             continue
         toks = [_clean(w["word"], upper) for w in ln]
         if not st.get("karaoke", True):
-            events.append((a, b, " ".join(toks)))
+            events.append((a, b, _color_keywords(toks, kw_c, base_c, keywords)))
             continue
         for wi, w in enumerate(ln):
             wa = a if wi == 0 else max(a, w["start"] - clip_start)
@@ -116,7 +163,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             parts = []
             for tj, tok in enumerate(toks):
                 if tj == wi:
+                    # The word being spoken keeps the karaoke highlight; it is
+                    # keyword-colored in every other event, like any other word.
                     parts.append(r"{\c" + hi_c + r"\fscx108\fscy108}" + tok + r"{\c" + base_c + r"\fscx100\fscy100}")
+                elif kw_c is not None and _is_keyword(tok, keywords):
+                    parts.append(r"{\c" + kw_c + "}" + tok + r"{\c" + base_c + "}")
                 else:
                     parts.append(tok)
             events.append((wa, wb, " ".join(parts)))

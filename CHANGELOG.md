@@ -12,6 +12,14 @@ All notable changes to this project are documented here. Versions follow
   part of the render cache key. New `captions.burn` setting and `--no-burn` flag render without
   burned-in captions (the .srt is still written). `clips.json` and `review.html` show the size
   and the .srt path.
+- Analytics import: `analytics import <export>` reads the CSV/XLSX/JSON you export from YouTube
+  Studio, TikTok Studio or Meta Business Suite (no logins, scraping or APIs), detects the
+  platform from the headers, matches rows to clips by caption/title and date, and stores
+  views, watch time, completion, likes, shares, comments, follows and the clip's features
+  (length, seconds tightened, joined parts, reframe mode, signal features) in
+  `<data folder>/profile/analytics.json`. `analytics link` fixes unmatched rows by hand;
+  `analytics report` shows top/bottom clips per platform and feature correlations (only with
+  30+ posts). New `analytics:` settings, including `analytics.columns` for renamed columns.
 - Tighter clips: filler words (um, uh, erm, and "you know" / "I mean" / "sort of" / "kind of"
   between pauses) and pauses longer than `tighten.max_pause` are cut inside each clip, in the
   same single ffmpeg pass, with 10 ms audio fades at each splice. Captions are remapped to
@@ -34,6 +42,8 @@ All notable changes to this project are documented here. Versions follow
   `bench/.work/results-<time>.json`, and `--compare` highlights regressions. Two synthetic
   cases run offline in CI.
 - Add bold, minimal and boxed caption presets with per-setting overrides.
+- Fix `post_queue.csv` cells starting with `@`, `=`, `+` or `-` showing `#NAME?` or being
+  evaluated as formulas in Excel; such cells now start with `'` (#22).
 
 - Renamed to **Clipsmith** (formerly AI Clipper). Plugin ID, install commands and the data folder are unchanged.
 - Open-source community files: contributing guide, code of conduct, security policy,
