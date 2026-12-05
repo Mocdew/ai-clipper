@@ -239,9 +239,20 @@ def find_moments_file(moments_dir: Path, name: str) -> Path | None:
 
 def select_case(folder: Path, cfg: dict, mode: str, k: int, moments_file: Path | None = None) -> tuple[list[dict], list[str]]:
     """Run selection (or read moments_file) and snap the picks exactly like `render` does."""
-    from .select import heuristic_pick, llm_pick, load_moments, snap_moments
+    from .diarize import load_transcript
+    from .select import (
+        _title,
+        generate_candidates,
+        heuristic_pick,
+        judge_pick,
+        llm_pick,
+        load_moments,
+        load_topics,
+        selection_style,
+        snap_moments,
+    )
     from .transcribe import all_words
-    trans = read_json(folder / "transcript.json")
+    trans = load_transcript(folder)
     loud = read_json(folder / "loudness.json", {"peaks": []})
     meta = read_json(folder / "meta.json", {})
     if not trans:
@@ -249,12 +260,23 @@ def select_case(folder: Path, cfg: dict, mode: str, k: int, moments_file: Path |
     signals = read_json(folder / "signals.json")
     if mode == "file":
         raw = load_moments(moments_file)
+    elif mode == "candidates":
+        # The shortlist itself, unsnapped and overlapping: its recall is the ceiling for judging.
+        cands = generate_candidates(trans, loud, signals, cfg, k=k, topics=load_topics(folder, trans, cfg))
+        return [{"start": round(c["start"], 2), "end": round(c["end"], 2), "score": c["score"],
+                 "title": _title(c["text"])} for c in cands], []
     elif mode == "heuristic":
-        raw = heuristic_pick(trans, loud, cfg, k, signals)
+        raw = heuristic_pick(trans, loud, cfg, k, signals, load_topics(folder, trans, cfg))
     else:
-        # Same over-ask as `run`; no silent heuristic fallback, so the score is the LLM's own.
+        # Same asks as `run`; no silent heuristic fallback, so the score is the LLM's own.
         try:
-            raw = llm_pick(trans, loud, cfg, k * 2, mode, signals=signals)
+            if selection_style(cfg) == "judge":
+                report: dict = {}
+                raw = judge_pick(trans, loud, cfg, k, mode, signals=signals,
+                                 topics=load_topics(folder, trans, cfg), report=report)
+                write_json(folder / f"bench_judged-{mode}.json", report)
+            else:
+                raw = llm_pick(trans, loud, cfg, k * 2, mode, signals=signals)
         except ValueError as e:
             raise ClipperError(f"{mode} returned no usable moments ({e}).")
     return snap_moments(raw, all_words(trans), cfg, meta.get("window"), n=k)
@@ -292,7 +314,7 @@ def _color_ok() -> bool:
 
 def format_compare(rows: list[dict], new: dict, old: dict) -> str:
     out = []
-    keys = ("ai", "k", "min_seconds", "max_seconds", "whisper_model", "match_iou")
+    keys = ("ai", "selection", "k", "min_seconds", "max_seconds", "whisper_model", "match_iou")
     diff = [f"{key} {old['settings'].get(key)} -> {new['settings'].get(key)}" for key in keys
             if (old.get("settings") or {}).get(key) != new["settings"].get(key)]
     if diff:
@@ -325,6 +347,7 @@ def run_bench(cases_dir: Path, work_dir: Path, cfg: dict, mode: str, k: int,
               moments_dir: Path | None = None, force: bool = False) -> dict:
     from . import __version__
     from .config import PLUGIN_ROOT
+    from .select import selection_style
     if mode == "file" and not moments_dir:
         raise ClipperError("--ai file needs --moments-dir DIR (with <case>.json or <case>/moments.json files).")
     cases = find_cases(cases_dir)
@@ -334,7 +357,8 @@ def run_bench(cases_dir: Path, work_dir: Path, cfg: dict, mode: str, k: int,
                "commit": _git_commit(PLUGIN_ROOT),
                "settings": {"ai": mode, "k": k, "min_seconds": min_s, "max_seconds": max_s,
                             "whisper_model": cfg.get("whisper_model"),
-                            "performance": (cfg.get("_profile") or {}).get("name"), "match_iou": MATCH_IOU},
+                            "performance": (cfg.get("_profile") or {}).get("name"), "match_iou": MATCH_IOU,
+                            "selection": None if mode in ("heuristic", "file", "candidates") else selection_style(cfg)},
                "cases": {}}
     for i, case in enumerate(cases, 1):
         name = case["name"]

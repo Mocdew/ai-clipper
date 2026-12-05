@@ -195,6 +195,35 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Editing clips in the browser (review)
+
+Opening `review.html` by double-clicking shows the clips read-only. To fix clips, run
+`review` (or ask Claude to *"open the review editor"*):
+
+```
+python3 "<plugin>/scripts/clipper_cli.py" review "clips-output/<name>"
+```
+
+It starts a small web server on your own computer only (`127.0.0.1`, with a random secret in
+the link) and opens the review page as an editor. For each clip you can:
+
+- move the start and end (±0.5 s, ±2 s, or click a word in the transcript strip under the
+  clip), with an optional *Snap to sentence*; for a joined clip, adjust or remove each part;
+- preview the new times on the source video, see which words are in, out, or cut by
+  tightening;
+- approve or reject it (with a reason: weak hook, needs context, boring, wrong crop, other)
+  and add a note; rejected clips are left out of `post_queue.csv` and `captions.txt`;
+- edit the title, headline and post captions;
+- adjust (±0.5 s) or remove a clip's cold open, and turn its loop ending on or off (when
+  `cold_open` / `loop_endings` are on).
+
+*Re-render changed clips* renders only what changed (everything else comes from the render
+cache) with the same settings as the last render (reframe, `--aspect`, `--headline`, `--no-burn`,
+campaign, ...). Edits are saved to `moments.json` (the
+version from before the session is kept as `moments.prev.json`) and logged in `edits.jsonl`
+in the clip folder. Press Ctrl+C in the terminal to stop the server. Set `review.port` in
+`clipper.yaml` for a fixed port.
+
 ### Hook headline
 
 Many shorts open with a few words at the top ("He quit on day one") to make people stay.
@@ -253,6 +282,37 @@ platform's own captions. If you'd rather not have captions burned into the video
 say *"no captions on the video"* or pass `--no-burn` (`captions: {burn: false}` in
 `clipper.yaml`); the `.srt` is still written.
 
+### Self-check after rendering
+
+Every render ends with an automatic check of each finished clip: black or frozen picture,
+long silences, loudness (clips are normalised to -16 LUFS, the level TikTok, Reels and Shorts
+play at; `video.normalize_audio`), picture and sound of the same length, captions (the first
+one within 0.5 s, at most 2 lines on screen, in sync with the `.srt`, restarting after a cold
+open), the face cut off by the crop in face mode, banned words, and words your campaign must
+show (`required_terms`). Problems are printed with a suggested fix, saved in `qa.json` and
+shown on `review.html`. Nothing is changed or deleted. Skip it with `--no-qa`, re-check with
+`python3 scripts/clipper_cli.py qa <folder>`, and tune the limits under `qa:` in
+`clipper.yaml`.
+
+### Learning your taste from review edits
+
+When you approve, reject or adjust clips in the review editor, Clipsmith learns from it,
+on your computer only:
+
+- new clips' start/end are moved by your typical adjustment before they snap to sentences
+  (at most 1.5 s, and only after at least 3 reviewed clips);
+- when Claude (or `--ai groq|gemini|openai`) picks moments, it sees a short *"This user's
+  taste"* note: the clip length you approve, your most common reject reasons, and a few
+  approved and rejected clips (title + first line + reason).
+
+**What is stored and where:** every editor save is appended to `edits.jsonl` in the clip
+folder and to `profile/edits.jsonl` in Clipsmith's data folder (see *Where things live*
+below), and summed up in `profile/preferences.json`. That is clip titles, first lines, your
+reasons and notes, times, the video's title and link/path, and a few numbers about each clip.
+Nothing is uploaded. `clipper_cli.py profile --show` prints it; `profile --reset` deletes
+the profile (the per-folder `edits.jsonl` files stay). Turn it off with `taste: {enabled:
+false}` in `clipper.yaml`.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -282,6 +342,27 @@ Defaults live in [`config.default.yaml`](config.default.yaml), every setting com
 in plain English. To change one, create `clipper.yaml` in the folder you work from and copy
 just the lines you want to change. Campaign files override both.
 
+### Long videos: a candidate shortlist
+
+For videos over about 30 minutes Claude doesn't read every line first. It runs
+`clipper_cli.py candidates "<folder>"`, which lists the ~30 strongest clip windows (scored
+with the signal map and the words, with near-duplicates removed and no more than 30% of the
+list from any tenth of the video), each with 15 s of context before and 10 s after, and
+saves them to `candidates.json`. Claude judges those and still reads any part of the
+transcript it wants. Windows that change subject halfway lose points: sentences are compared
+with a small local embedding model ([all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
+Apache-2.0, 23 MB, downloaded once with a checksum; word overlap is used instead in lite mode
+or if it can't load). Set `candidates.topic_model` in `clipper.yaml` to change this.
+
+### Letting Claude see the video
+
+`clipper_cli.py frames "<folder>" --ids 3,7,12` (candidate ids), `--at 12:30,45:10-46:00`
+(times or ranges) or `--clip clips/01_name.mp4` (a rendered clip) saves small contact sheets
+in `<folder>/frames/`: 6 frames spread across the window in a 3x2 grid, each labelled with its
+time, at most 1600 px wide. Claude looks at the sheets of its best candidates and marks down
+black or static screens, slideshows, other people's watermarks, an empty frame where the
+speaker should be, or gameplay where nothing happens. Sheets are cached.
+
 ## Signal map
 
 While preparing, Clipsmith also writes `signals.json` in the clip folder: per-second talking
@@ -293,6 +374,23 @@ once into the data folder and checked against a fixed checksum; if it can't be u
 read from the transcript as before. Turn signals on or off one by one under `signals:` in
 `clipper.yaml`.
 
+## Who is speaking
+
+Clipsmith also tells the voices apart while preparing (`speakers.json`), so the transcript
+reads `S1: ...` / `S2: ...` when the speaker changes and rapid back-and-forth is marked
+`⇄ BACK-AND-FORTH`. It uses the [WeSpeaker ResNet34](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34)
+voice model (Apache-2.0, 27 MB, downloaded once and checksum-checked) on ONNX Runtime, which
+is already installed with Whisper: no extra install, account or token. It takes about 2 minutes
+per hour of speech on a recent laptop and is off in lite mode. Set `diarization: off` to skip
+it, or `speakers: 2` (any number) if it mixes people up.
+
+In face mode the speaker labels also steer the camera: Clipsmith finds every face with the
+small [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+model (MIT, 0.2 MB, downloaded once), works out whose mouth moves while each person talks,
+frames that person, pans smoothly and cuts when the speaker changes to someone across the
+room. During rapid back-and-forth between two people it stacks both faces (top and bottom).
+Settings under `face:` (`detector`, `max_pan_speed`, `two_speaker`).
+
 ## Weak or older computers (lite mode)
 
 Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
@@ -301,10 +399,12 @@ switches to **lite** mode automatically:
 
 - Whisper `base` with greedy decoding (beam 1) and one CPU core left free
 - Whisper and ffmpeg run at low priority, so the computer stays usable
-- 720p downloads, and face tracking checks one frame per second
+- 720p downloads, and face tracking checks one frame per second with the simpler detector
+  (the biggest face, no speaker-aware camera)
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)
+- No speaker labels (`diarization: on` turns them back on)
 - No zoom punch-ins
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips
@@ -342,7 +442,14 @@ python3 scripts/clipper_cli.py run "<url-or-file>" --clips 5 --ai openai    # ne
 density, with no AI (weights in `HEURISTIC_WEIGHTS` at the top of `scripts/clipper/select.py`).
 The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.model` or
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
-Step by step: `prepare`, `transcript`, `select`, `render`. See `clipper_cli.py --help`.
+They pick like an editor would, in three steps: score a shortlist of candidates on a rubric
+(hook, stands alone, payoff, emotion, fits the brief), compare close calls head to head
+(asked in both orders, so the model's bias towards the first option doesn't count), then a
+critic tries to break each pick and fixes or replaces it. Every score and note is saved in
+`judged.json`. That's about 10-25 requests per video; `--selection oneshot` (or
+`ai.selection: oneshot`) uses the older single request per part of the transcript.
+Step by step: `prepare`, `transcript` (or `candidates` for long videos), `select`, `render`.
+See `clipper_cli.py --help`.
 
 ## Analytics import (which clips actually performed)
 
@@ -442,7 +549,8 @@ look exactly as before.
 | Computer freezes or is very slow while clipping | Use lite mode: `--performance lite` or `performance: lite` in `clipper.yaml`. |
 | Captions in the wrong language | Set `language: en` (or your language code) in `clipper.yaml`. |
 | Face mode shows a blurred background | Faces were found in under 30% of frames (gameplay, B-roll), so it fell back to blur. Use split mode for streams. |
-| Clip cut too early or too late | Ask Claude to adjust it, or edit `moments.json` and render again. Times snap to word and sentence boundaries. |
+| Clip cut too early or too late | Run `review` and nudge it in the browser, ask Claude to adjust it, or edit `moments.json` and render again. Times snap to word and sentence boundaries. |
+| Self-check flags a clip | Each problem comes with a fix (move the start/end, try `--reframe blur`, ...). Render again, or ignore it if the clip looks fine. `--no-qa` skips the check. |
 | Windows: path with spaces | Supported; keep quotes around paths if you run commands yourself. |
 | Plugin updated, packages outdated | `check` says "re-run setup"; run `/ai-clipper:setup`. |
 
@@ -473,6 +581,7 @@ change to selection made it better or worse:
 python3 scripts/clipper_cli.py bench --ai heuristic --k 5
 python3 scripts/clipper_cli.py bench --ai groq --compare bench/.work/results-<time>.json
 python3 scripts/clipper_cli.py bench --ai file --moments-dir my-moments/   # moments.json made by Claude
+python3 scripts/clipper_cli.py bench --ai candidates --k 30   # recall of the candidate shortlist
 ```
 
 It prints precision@k, recall@k, hook error and length compliance per case, writes

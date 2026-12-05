@@ -14,6 +14,78 @@ All notable changes to this project are documented here. Versions follow
 - Docker image: `docker build -t clipsmith .` then
   `docker run --rm -v "$PWD:/work" clipsmith run "<url>" --clips 5 --ai heuristic`.
   CI builds it (not pushed) and runs setup with uv on all three OSes.
+- Post-render self-check. After rendering, every clip is checked for black or frozen
+  picture, long silence, loudness, clipping, picture/sound length, the expected length and
+  size (joined, tightened, cold-open and loop clips included), captions (first caption within
+  0.5 s, at most 2 lines on screen, inside the clip, `.srt` in step with the burned captions,
+  restarting after a cold open), the face cut off by the crop in face mode, banned words and
+  the new `campaign.required_terms`. Problems print with a suggested fix and go to `qa.json`,
+  `clips.json` and `review.html`. New `qa <folder>` command, `--no-qa` flag and `qa:`
+  settings; cached per clip. The skill looks at contact sheets of the finished clips
+  (`frames --clip`) before reporting.
+- Clips are loudness-normalised to -16 LUFS (`video.normalize_audio`, on by default).
+- Face mode records how often the face sticks out of the crop (`face_cutoff` in
+  `clips.json`).
+- New `frames` command: contact sheets for the AI to look at. `--ids 3,7` (from
+  `candidates.json`), `--at 12:30,45:10-46:00` or `--clip clips/01_x.mp4` saves
+  `<folder>/frames/<name>.jpg` with 6 timestamped frames in a 3x2 grid (max 1600 px wide,
+  JPEG quality 80), cached in `frames/index.json`, and warns about black frames. The skill
+  looks at the sheets of its top candidates before scoring them.
+- Judge + critic selection. Standalone LLM modes (`--ai groq|gemini|openai`) now score the
+  candidate shortlist with a rubric (hook, standalone, payoff, emotion, brief fit; weighted
+  total), break close scores with pairwise comparisons asked in both orders (a win counts only
+  when both orders agree), and run a critic that keeps, fixes or replaces each pick (up to 2
+  rounds). Results go to `judged.json`. `ai.selection` / `--selection oneshot` keeps the old
+  one-request mode. The skill's step 2 follows the same three phases, and
+  `candidates --rules` prints the rubric and critic questions. `bench` records the selection
+  style.
+- Speaker-aware face framing: face mode finds faces with OpenCV's YuNet model (FaceDetectorYN,
+  MIT, 0.2 MB, downloaded once with a checksum), links them into tracks across frames, and
+  frames whoever is talking: mouth movement is matched with the word timings and, with
+  diarization, each speaker label is mapped to the face whose mouth moves while they talk.
+  The choice is held for `min_shot_seconds`; the camera follows with a smoothed path (dead
+  zone, `face.max_pan_speed`) and cuts instead of panning when the speaker changes to
+  someone far away. Rapid back-and-forth between two people stacks both faces top/bottom
+  (`face.two_speaker: auto|off`, tall formats only). Works on joined, tightened and cold-open
+  clips (faces are mapped onto the clip timeline). Falls back to the Haar path with a one-line
+  log when the model can't be used; lite mode keeps the Haar path (`face.detector: haar`).
+  The detector, its version and the clip's speaker labels are part of the render fingerprint.
+- Speaker diarization: `prepare` writes `speakers.json` (who speaks when) using a WeSpeaker
+  ResNet34 voice model (ONNX, Apache-2.0, 27 MB, downloaded once with a checksum; runs on
+  ONNX Runtime, which is already installed) and numpy clustering that estimates the number
+  of speakers. No torch, no Hugging Face token. The transcript shows `S2: ...` when the
+  speaker changes, `signals.json` gets a `turn_rate` series (speaker changes per minute), and
+  rapid exchanges are marked `⇄ BACK-AND-FORTH` and score in the heuristic. New settings
+  `diarization: auto|on|off` (auto skips lite mode) and `speakers:` (known count).
+  `transcript.json` is never changed: speaker labels are merged in when it's read.
+- New `candidates` command for long videos: a shortlist of ~30 strong, distinct clip windows
+  (`--k`), each printed with its score, the signals that fired, and 15 s of context before
+  and 10 s after (`--context`, `--after`); saved to `candidates.json`. Near-duplicates are
+  removed (non-maximum suppression) and no more than 30% of the list comes from any tenth of
+  the video. Windows that change topic halfway are penalised, using a small local sentence
+  embedding model (all-MiniLM-L6-v2, 23 MB, downloaded once with a checksum) or word overlap
+  in lite mode; cached in `topics.json`. New `candidates.topic_model` setting. The heuristic
+  picker now picks from this list, and the skill judges it instead of the full transcript for
+  videos over ~30 minutes. `bench --ai candidates` measures the list's recall.
+- Learning from review edits: each save in the review editor also records the clip's
+  features (length, parts, cold open / loop, words per second, first line, hook question /
+  number, judge rubric when present, signal-map averages); `edits.jsonl` is now format v2.
+  The edits are aggregated across runs into `<data folder>/profile/preferences.json`
+  (typical start/end adjustment, approved length, reject reasons per niche, 10-20 short
+  examples). `snap_moments` applies the typical adjustment as a prior (capped at ±1.5 s, not
+  to hand-set times), and `transcript` and the LLM prompt get a "This user's taste" section.
+  New `profile [--show|--reset]` command and `taste:` settings. Everything stays local; the
+  benchmark ignores the profile.
+- Review editor: `clipper_cli.py review <folder> [--port 0] [--no-open]` serves `review.html`
+  from a local server (127.0.0.1 only, secret token in the link) and turns it into an editor:
+  nudge start/end (±0.5 s / ±2 s, or click a transcript word), snap to sentence, adjust or
+  remove the parts of a joined clip, adjust or remove a cold open, toggle a loop ending,
+  preview on the source video, approve/reject with a reason, edit title, headline and post
+  captions, then *Re-render changed clips* (unchanged
+  clips come from the render cache). Edits go to `moments.json` (previous version kept as
+  `moments.prev.json`) and an append-only `edits.jsonl`. Rejected clips are left out of
+  `post_queue.csv`. Renders save their command-line settings in `render_args.json` so
+  re-renders match. New `review:` settings. Opening `review.html` directly stays read-only.
 - Tests: `python3 tests/run_tests.py` runs every `tests/test_*.py` (pytest when installed,
   else each file as a script; `--coverage` prints coverage of `scripts/clipper`). CI uses it,
   so new test files run automatically. New unit tests for select.py, captions.py, render.py,

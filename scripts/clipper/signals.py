@@ -15,6 +15,7 @@ Groups and what they write:
   energy        energy_z (RMS loudness z-score)                           from loudness.json
   audio_events  laughter, applause, cheer, music (0-1) + events           CED-tiny ONNX model
   scene_cuts    scene_cut events, motion (mean frame difference)          ffmpeg scdet
+  turn_rate     turn_rate (speaker changes per minute, 20 s window)       speakers.json (diarize.py)
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ SR = 16000
 
 GROUP_SERIES = {"speech_rate": ["speech_rate", "speech_rate_z"], "pitch": ["pitch_z", "pitch_range"],
                 "energy": ["energy_z"], "audio_events": ["laughter", "applause", "cheer", "music"],
-                "scene_cuts": ["motion"]}
+                "scene_cuts": ["motion"], "turn_rate": ["turn_rate"]}
 GROUP_EVENTS = {"audio_events": {"laughter", "applause", "cheer", "music"}, "scene_cuts": {"scene_cut"}}
 
 # Audio event model. CED-tiny (Dinkel et al. 2023, Apache-2.0): 6.7 MB ONNX, AudioSet mAP 48.1
@@ -255,7 +256,7 @@ def _sha256(path: Path) -> str:
 
 
 def ensure_model(spec: dict = AUDIO_MODEL) -> Path:
-    """Path to the audio event model, downloading it once into <data folder>/models."""
+    """Path to a model file (the audio event model by default), downloaded once into <data folder>/models."""
     folder = _data_dir() / "models"
     path = folder / spec["file"]
     if path.exists() and path.stat().st_size == spec["size"]:
@@ -263,7 +264,7 @@ def ensure_model(spec: dict = AUDIO_MODEL) -> Path:
     import requests
     folder.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(".part")
-    log(f"Downloading the audio event model ({spec['name']}, {spec['size'] / 1e6:.1f} MB, once)...")
+    log(f"Downloading {spec.get('what', 'the audio event model')} ({spec['name']}, {spec['size'] / 1e6:.1f} MB, once)...")
     try:
         with requests.get(spec["url"], stream=True, timeout=60) as r:
             r.raise_for_status()
@@ -418,8 +419,9 @@ def scene_cuts(video: str, window: list[float], n: int, threshold: float, progre
 
 # ---------------------------------------------------------------- the map
 def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: dict | None,
-                  wav: Path | None, force: bool = False) -> dict:
-    """Compute (or reuse) every enabled signal group and write <folder>/signals.json."""
+                  wav: Path | None, force: bool = False, turns: list[dict] | None = None) -> dict:
+    """Compute (or reuse) every enabled signal group and write <folder>/signals.json.
+    `turns` are the speaker turns from diarize.py (None = no diarization)."""
     scfg = cfg.get("signals") or {}
     out = folder / "signals.json"
     a, b = float(meta["window"][0]), float(meta["window"][1])
@@ -444,6 +446,7 @@ def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: 
     thr_ev = float(scfg.get("event_threshold", 0.4))
     thr_cut = float(scfg.get("scene_threshold", 10))
     want_motion = bool(scfg.get("motion", True))
+    turns_id = hashlib.sha1(json.dumps([(t["start"], t["speaker"]) for t in turns or []]).encode()).hexdigest()
 
     groups = [
         ("speech_rate", scfg.get("speech_rate", True), None, _key("speech_rate", a, n, words_id)),
@@ -453,6 +456,8 @@ def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: 
          _key("audio_events", a, n, wav_id, AUDIO_MODEL["sha256"], thr_ev, EVENT_WINDOW_S)),
         ("scene_cuts", scfg.get("scene_cuts", True), None if (video and Path(str(video)).exists()) else "no video file",
          _key("scene_cuts", a, n, video, *_file_id(video), thr_cut, want_motion)),
+        ("turn_rate", scfg.get("turn_rate", True), None if turns else "no speaker turns (diarization off or unavailable)",
+         _key("turn_rate", a, n, turns_id)),
     ]
     todo = [g for g in groups if g[1] and not g[2] and data["keys"].get(g[0]) != g[3]]
     done = 0
@@ -502,6 +507,9 @@ def build_signals(folder: Path, meta: dict, cfg: dict, words: list[dict], loud: 
                 data["events"] += cuts
                 if want_motion:
                     data["series"]["motion"] = _r(motion)
+            elif name == "turn_rate":
+                from .diarize import turn_rate
+                data["series"]["turn_rate"] = _r(turn_rate(turns, a, n))
             data["keys"][name] = key
             log(f"Signals: {name} done ({time.time() - t0:.0f}s)", echo=False)
         except Unavailable as e:

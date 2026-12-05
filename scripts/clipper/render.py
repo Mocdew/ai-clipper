@@ -9,6 +9,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
+from . import faces
 from . import punch as punch_mod
 from .captions import headline_ass, write_ass, write_srt
 from .select import LOOP_TAIL
@@ -88,20 +89,21 @@ def pick_encoder(vcfg: dict) -> str:
 
 # ------------------------------------------------------------- face detection
 def face_track(video: str, start: float, end: float, src_w: int, src_h: int, cfg: dict) -> dict:
-    """Sample frames, return {'ratio': share of samples with a face, 'xs': [(t_rel, cx_px)]}."""
+    """Sample frames, return {'ratio': share of samples with a face, 'xs': [(t_rel, cx_px)],
+    'ws': [face width px, one per xs entry]}."""
     import cv2
     every = float((cfg.get("face") or {}).get("sample_every", 0.5))
     if not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "data"):
         log("This OpenCV build has no Haar face detector (re-run setup to install OpenCV 4.x); using blur.")
-        return {"ratio": 0.0, "xs": []}
+        return {"ratio": 0.0, "xs": [], "ws": []}
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     cap = cv2.VideoCapture(video)
     if not cap.isOpened():
         log(f"Couldn't open the video file {video}; face tracking reports 0% and the clip falls back to blur.")
-        return {"ratio": 0.0, "xs": []}
+        return {"ratio": 0.0, "xs": [], "ws": []}
     det_w = 640
     scale = det_w / max(1, src_w)
-    samples, hits = 0, []
+    samples, hits, widths = 0, [], []
     t = start
     cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
@@ -124,17 +126,19 @@ def face_track(video: str, start: float, end: float, src_w: int, src_h: int, cfg
             if len(faces):
                 x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
                 hits.append((t - start, (x + w / 2) / scale))
+                widths.append(w / scale)
         frame_i += 1
         t = start + frame_i / fps
     cap.release()
-    return {"ratio": (len(hits) / samples) if samples else 0.0, "xs": hits}
+    return {"ratio": (len(hits) / samples) if samples else 0.0, "xs": hits, "ws": widths}
 
 
-def face_crop_x_expr(track: dict, src_w: int, crop_w: int, dur: float, min_shot: float) -> str:
-    """Piecewise-constant crop x (a 'camera cut' when the main face moves a lot)."""
+def face_shots(track: dict, src_w: int, crop_w: int, dur: float, min_shot: float) -> list[tuple[float, int]]:
+    """Piecewise-constant crop: [(shot start on the clip timeline, crop x px)], a 'camera
+    cut' when the main face moves a lot."""
     xs = track["xs"]
     if not xs:
-        return str(max(0, (src_w - crop_w) // 2))
+        return [(0.0, max(0, (src_w - crop_w) // 2))]
     # Median filter (window 5) to smooth jitter.
     vals = [x for _, x in xs]
     sm = [statistics.median(vals[max(0, i - 2):i + 3]) for i in range(len(vals))]
@@ -162,7 +166,26 @@ def face_crop_x_expr(track: dict, src_w: int, crop_w: int, dur: float, min_shot:
     def clamp(cx):
         return int(max(0, min(src_w - crop_w, cx - crop_w / 2)))
 
-    xs_px = [(t0, clamp(statistics.median(pts))) for t0, pts in merged]
+    return [(t0, clamp(statistics.median(pts))) for t0, pts in merged]
+
+
+def face_cutoff_share(track: dict, shots: list[tuple[float, int]], crop_w: int) -> float:
+    """Share of the samples with a face where that face sticks out of the crop window
+    (cut off by its left or right edge). 0 when no widths were recorded."""
+    xs, ws = track.get("xs") or [], track.get("ws") or []
+    if not xs or len(ws) != len(xs):
+        return 0.0
+    cut = 0
+    for (t, cx), w in zip(xs, ws):
+        x0 = next((x for t0, x in reversed(shots) if t0 <= t), shots[0][1])
+        if cx - w / 2 < x0 - 1 or cx + w / 2 > x0 + crop_w + 1:
+            cut += 1
+    return cut / len(xs)
+
+
+def face_crop_x_expr(track: dict, src_w: int, crop_w: int, dur: float, min_shot: float) -> str:
+    """Piecewise-constant crop x as an ffmpeg expression (see face_shots)."""
+    xs_px = face_shots(track, src_w, crop_w, dur, min_shot)
     # Nested if(): if(lt(t,T1),X0,if(lt(t,T2),X1,...X_last))
     expr = str(xs_px[-1][1])
     for i in range(len(xs_px) - 2, -1, -1):
@@ -183,12 +206,15 @@ def track_keeps(video: str, groups: list[list[tuple[float, float]]], src_w: int,
         tr = face_track(video, a, b, src_w, src_h, cfg)
         weighted += tr["ratio"] * (b - a)
         total += b - a
-        for t_rel, x in tr["xs"]:
+        ws = tr.get("ws") or [0.0] * len(tr["xs"])
+        for (t_rel, x), w in zip(tr["xs"], ws):
             t = out_time(a + t_rel, g)
             if t is not None:
-                xs.append((offset + t, x))
+                xs.append((offset + t, x, w))
         offset += kept_seconds(g)
-    return {"ratio": weighted / total if total else 0.0, "xs": sorted(xs)}
+    xs.sort()
+    return {"ratio": weighted / total if total else 0.0, "xs": [(t, x) for t, x, _ in xs],
+            "ws": [w for _, _, w in xs]}
 
 
 # --------------------------------------------------------------- filtergraphs
@@ -242,10 +268,29 @@ def _zoompan(label_in: str, w: int, h: int, punches: list[float], base: float, f
             f"s={w}x{h}:fps={fps}[{label_out}]")
 
 
+def two_shot_chains(src: str, single: str, spans: list[dict], out_w: int, out_h: int, label_out: str) -> list[str]:
+    """Overlay stacked two-face panels (top/bottom, from faces.plan_faces) on the `single`
+    face crop during each span. `src` is a copy of the source stream for the panels."""
+    top_h = _even(out_h / 2)
+    chains = [f"[{src}]split={2 * len(spans)}" + "".join(f"[tp{j}]" for j in range(2 * len(spans)))]
+    last = single
+    for j, sp in enumerate(spans):
+        (xa, ya, wa, ha), (xb, yb, wb, hb) = sp["boxes"]
+        chains.append(f"[tp{2 * j}]crop={wa}:{ha}:{xa}:{ya},scale={out_w}:{top_h},setsar=1[ta{j}]")
+        chains.append(f"[tp{2 * j + 1}]crop={wb}:{hb}:{xb}:{yb},scale={out_w}:{out_h - top_h},setsar=1[tb{j}]")
+        chains.append(f"[ta{j}][tb{j}]vstack=inputs=2[two{j}]")
+        nxt = label_out if j == len(spans) - 1 else f"ov{j}"
+        chains.append(f"[{last}][two{j}]overlay=0:0:enable='between(t,{sp['start']:.3f},{sp['end']:.3f})'[{nxt}]")
+        last = nxt
+    return chains
+
+
 def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop_x_expr: str | None,
                  ass_name: str | None, fps: int, src: str = "0:v",
-                 out_w: int = OUT_W, out_h: int = OUT_H, punches: list[float] | None = None) -> str:
-    """The reframe + zoom + punch-ins + captions filtergraph, ending in [v] at out_w x out_h."""
+                 out_w: int = OUT_W, out_h: int = OUT_H, punches: list[float] | None = None,
+                 two_shot: list[dict] | None = None) -> str:
+    """The reframe + zoom + punch-ins + captions filtergraph, ending in [v] at out_w x out_h.
+    Face mode can stack two faces during `two_shot` spans (speaker-aware framing)."""
     chains = []
     if punches:
         # zoompan counts frames, so give it a constant frame rate from the start.
@@ -254,8 +299,13 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
     if mode == "face":
         crop_h = src_h
         crop_w = face_crop_w(src_w, src_h, out_w, out_h)
+        if two_shot:
+            chains.append(f"[{src}]split=2[fsrc][tsrc]")
+            src = "fsrc"
         chains.append(f"[{src}]crop={crop_w}:{crop_h}:x={crop_x_expr or (src_w - crop_w) // 2}:y=0,"
-                      f"scale={out_w}:{out_h},setsar=1[base]")
+                      f"scale={out_w}:{out_h},setsar=1[{'single' if two_shot else 'base'}]")
+        if two_shot:
+            chains += two_shot_chains("tsrc", "single", two_shot, out_w, out_h, "base")
     elif mode == "blur":
         strength = int(cfg.get("blur_strength", 25))
         chains.append(f"[{src}]split=2[bgsrc][fgsrc]")
@@ -311,8 +361,16 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
 RENDER_VERSION = 2
 
 
+# Integrated loudness (LUFS) that video.normalize_audio aims for, and that qa.py checks (±3).
+LOUDNESS_TARGET = -16
+
+
+def normalize_audio(cfg: dict) -> bool:
+    return bool((cfg.get("video") or {}).get("normalize_audio", True))
+
+
 def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
-                       loop: bool = False, punches: list[float] | None = None) -> str:
+                       loop: bool = False, punches: list[float] | None = None, face_key: str | None = None) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
     Captions (words, style, size, position) are covered by the .ass text itself.
@@ -333,6 +391,10 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
+    if normalize_audio(cfg):  # loudness normalisation changes the sound
+        key["loudnorm"] = LOUDNESS_TARGET
+    if face_key:  # speaker-aware face framing: detector version + the clip's speaker labels
+        key["face_engine"] = face_key
     if loop:  # loop endings fade the sound in/out (left out otherwise: older caches stay valid)
         key["loop"] = True
     if punches:  # only when there are any, so clips without punch-ins keep their old key
@@ -421,29 +483,49 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                                  font_size=size, position_y=pos_y, play_res=(out_w, out_h),
                                  headline=head).read_text(encoding="utf-8")
         punches = punch_mod.punches_for(words, signals, keeps, dur, cfg)
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop, punches=punches)
+        face_key = faces.fingerprint_key(cfg, clip_words) if mode_cfg == "face" else None
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop, punches=punches, face_key=face_key)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
         if cached:
             mode, note = cached.get("reframe", mode_cfg), cached.get("reframe_note", "")
+            face_cut = cached.get("face_cutoff")
             log(f"[{i}/{len(moments)}] {out.name} exists with the same settings (cached)")
         else:
-            mode, note, crop_expr = mode_cfg, "", None
+            mode, note, crop_expr, two_shot, face_cut = mode_cfg, "", None, None, None
             narrow = src_w / max(1, src_h) <= out_w / out_h + 0.01  # nothing to crop sideways
             if mode == "face" or (mode != "split" and narrow):
                 if narrow:
                     mode, note = "blur", f"source is already {cfg.get('aspect') or '9:16'} or narrower"
                 else:
-                    track = track_keeps(video, groups, src_w, src_h, cfg)
                     min_ratio = float((cfg.get("face") or {}).get("min_face_ratio", 0.3))
-                    if track["ratio"] < min_ratio:
-                        mode = "blur"
-                        note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
+                    crop_w = face_crop_w(src_w, src_h, out_w, out_h)
+                    plan = None
+                    if faces.engine(cfg) == "yunet":
+                        try:
+                            plan = faces.plan_clip(video, groups, clip_words, src_w, src_h, crop_w, dur,
+                                                   out_w, out_h, cfg)
+                        except Exception as e:  # never lose a clip over the smarter framing
+                            log(f"Face framing failed ({type(e).__name__}: {str(e)[:120]}); "
+                                "using the simple face detector.")
+                    if plan is not None:
+                        if plan["ratio"] < min_ratio:
+                            mode = "blur"
+                            note = f"faces in only {plan['ratio']:.0%} of frames -> blur fallback"
+                        else:
+                            crop_expr, two_shot, note = plan["expr"], plan["two_shot"], plan["note"]
+                            face_cut = plan.get("cutoff")
                     else:
-                        crop_w = face_crop_w(src_w, src_h, out_w, out_h)
-                        crop_expr = face_crop_x_expr(track, src_w, crop_w, dur,
-                                                     float((cfg.get("face") or {}).get("min_shot_seconds", 2.0)))
-                        note = f"face tracked in {track['ratio']:.0%} of frames"
+                        track = track_keeps(video, groups, src_w, src_h, cfg)
+                        if track["ratio"] < min_ratio:
+                            mode = "blur"
+                            note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
+                        else:
+                            min_shot = float((cfg.get("face") or {}).get("min_shot_seconds", 2.0))
+                            crop_expr = face_crop_x_expr(track, src_w, crop_w, dur, min_shot)
+                            face_cut = round(face_cutoff_share(track, face_shots(track, src_w, crop_w, dur,
+                                                                                 min_shot), crop_w), 3)
+                            note = f"face tracked in {track['ratio']:.0%} of frames"
             if out.exists():
                 log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
             parts = len(groups) - (1 if co_dur else 0)
@@ -459,7 +541,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             if len(keeps) == 1:
                 inputs = ["-ss", f"{keeps[0][0]:.3f}", "-i", video, "-t", f"{dur:.3f}"]
                 fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps,
-                                  out_w=out_w, out_h=out_h, punches=punches)
+                                  out_w=out_w, out_h=out_h, punches=punches, two_shot=two_shot)
                 amap = "0:a:0?"
             else:
                 # One input per segment (fast seek), then trim + join the kept pieces.
@@ -468,12 +550,18 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                     inputs += ["-ss", f"{g[0][0]:.3f}", "-t", f"{g[-1][1] - g[0][0] + 0.1:.3f}", "-i", video]
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
                                                                    ass_name, fps, src="cv",
-                                                                   out_w=out_w, out_h=out_h, punches=punches)
+                                                                   out_w=out_w, out_h=out_h, punches=punches,
+                                                                   two_shot=two_shot)
                 amap = "[ca]"
+            if normalize_audio(cfg):
+                # Even loudness across clips: one-pass EBU R128 normalisation to LOUDNESS_TARGET.
+                src_a = "[ca]" if amap == "[ca]" else f"[0:a:0]atrim=end={dur:.6f},asetpts=PTS-STARTPTS,"
+                fg += f";{src_a}loudnorm=I={LOUDNESS_TARGET}:TP=-1.5:LRA=11,aresample=48000[na]"
+                amap = "[na]"
             if loop:
                 # Loop ending: fade the sound in at the start and out over the short tail after
                 # the last word, so the replay from the last frame to the first doesn't click.
-                src_a = "[ca]" if amap == "[ca]" else f"[0:a:0]atrim=end={dur:.6f},asetpts=PTS-STARTPTS,"
+                src_a = amap if amap in ("[ca]", "[na]") else f"[0:a:0]atrim=end={dur:.6f},asetpts=PTS-STARTPTS,"
                 fg += (f";{src_a}afade=t=in:d={LOOP_FADE_IN},"
                        f"afade=t=out:st={max(0.0, dur - LOOP_TAIL):.6f}:d={LOOP_TAIL}[la]")
                 amap = "[la]"
@@ -496,7 +584,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 log(f"{encoder} failed ({str(e).splitlines()[-1][:160]}); using libx264 (CPU) from now on.")
                 encoder = "libx264"
                 encode(encoder)
-            sidecar.write_text(json.dumps({"fingerprint": fp, "reframe": mode, "reframe_note": note}),
+            sidecar.write_text(json.dumps({"fingerprint": fp, "reframe": mode, "reframe_note": note,
+                                           "face_cutoff": face_cut}),
                                encoding="utf-8")
             log.progress("render", 100.0 * i / len(moments), out.name)
         rec = {k: v for k, v in m.items() if k != "headline"}
@@ -507,6 +596,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
                         **({"cold_open_seconds": round(co_dur, 2)} if co_dur else {}),
+                        **({"face_cutoff": face_cut} if face_cut is not None else {}),
                         "zoom": round(zoom, 3), "punches": punches, "caption_size": round(size),
                         "caption_y": round(pos_y, 3)})
     return results

@@ -99,7 +99,7 @@ class RegressionTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             result = render.face_track(str(self.tmp_path / "missing.mp4"), 0.0, 1.0, 640, 360, {})
-        self.assertEqual(result, {"ratio": 0.0, "xs": []})
+        self.assertEqual(result, {"ratio": 0.0, "xs": [], "ws": []})
         self.assertIn("Couldn't open the video file", out.getvalue())
 
 

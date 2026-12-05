@@ -23,7 +23,8 @@ niche: podcast
 # lite = lighter settings for weak computers (old or cheap laptops):
 #   whisper_model base, whisper_beam_size 1, fewer Whisper threads,
 #   low process priority (the PC stays usable), 720p downloads,
-#   face.sample_every 1.0, a hardware video encoder when one works
+#   face.sample_every 1.0 with the simple face detector (face.detector haar),
+#   a hardware video encoder when one works
 #   (video.encoder auto, else libx264 with preset superfast), and no
 #   audio-event model or motion signal (signals.audio_events / motion off),
 #   and no zoom punch-ins (zoom_punch off).
@@ -92,6 +93,20 @@ face:
   min_face_ratio: 0.3
   # Ignore speaker moves shorter than this (seconds) to avoid jumpy crops.
   min_shot_seconds: 2.0
+  # How faces are found and who gets framed:
+  #   auto = frame the person who is talking: a small face model (YuNet,
+  #          0.2 MB, downloads once) finds faces and mouths, mouth movement is
+  #          matched with the words (and the speaker labels when diarization is
+  #          on), the camera moves smoothly and cuts when the speaker changes.
+  #   haar = the older, simpler detector: the biggest face, cuts only. Lite
+  #          mode uses this. auto falls back to it if the model can't be used.
+  detector: auto
+  # Fastest sideways camera move, as a share of the picture width per second.
+  max_pan_speed: 0.6
+  # Rapid back-and-forth between two people: show both faces stacked
+  # (top/bottom) instead of cutting between them. auto or off. Only for tall
+  # formats (9:16, 4:5).
+  two_speaker: auto
 
 split:
   # Boxes are [left, top, width, height] as fractions of the source frame
@@ -227,6 +242,32 @@ variation:
   zoom_max: 1.04            # random zoom between 1.00 and this
 
 # ---------------------------------------------------------------------
+# Learning your taste from review edits ("clipper_cli.py profile")
+# ---------------------------------------------------------------------
+# What you approve, reject and adjust in the review editor is kept in a
+# profile on this computer only (<data folder>/profile/). It is used to:
+# - move new clips' start/end by your typical adjustment before they are
+#   snapped to sentences (never more than max_trim_prior seconds);
+# - show the AI a short "This user's taste" note with a few of your
+#   approved and rejected clips when it picks moments.
+# "clipper_cli.py profile --reset" deletes it.
+taste:
+  enabled: true          # false = record nothing new and use nothing
+  trim_prior: true       # apply your typical start/end adjustment
+  max_trim_prior: 1.5    # seconds, at most 1.5
+  min_samples: 3         # reviewed clips needed before the adjustment is used
+  examples: 12           # approved/rejected examples shown to the AI (at most 20)
+
+# ---------------------------------------------------------------------
+# Review editor ("clipper_cli.py review <folder>")
+# ---------------------------------------------------------------------
+# A small web server on your own computer only (127.0.0.1) that lets you
+# adjust, approve/reject and re-render clips in the browser.
+review:
+  port: 0               # 0 = any free port; set a number for a fixed link
+  open_browser: true    # open the page automatically
+
+# ---------------------------------------------------------------------
 # Video encoding
 # ---------------------------------------------------------------------
 video:
@@ -238,6 +279,29 @@ video:
   crf: 20             # lower = better quality, bigger file (18-23 is good)
   preset: veryfast    # libx264 only: ultrafast/superfast/veryfast/fast/medium (slower = smaller file)
   audio_bitrate: 160k
+  # Make every clip equally loud (-16 LUFS, the level TikTok/Reels/Shorts
+  # play at), so quiet and shouty moments sound alike. Costs almost nothing.
+  normalize_audio: true
+
+# ---------------------------------------------------------------------
+# Self-check after rendering (qa.json; "clipper_cli.py qa <folder>")
+# ---------------------------------------------------------------------
+# Every finished clip is checked before you see it: black or frozen picture,
+# long silence, loudness, sound/picture length, captions (late start, too many
+# lines, out of sync), face cut off by the crop, and campaign words. Problems
+# show in the terminal, clips.json and review.html, each with a suggested fix.
+# Nothing is changed or deleted. Skip it once with --no-qa.
+qa:
+  enabled: true
+  black_seconds: 1.0      # black picture longer than this is flagged
+  freeze_seconds: 1.0     # a frozen picture longer than this is flagged
+  silence_seconds: 1.5    # silence longer than this is flagged
+  silence_db: -45         # quieter than this counts as silence (dB)
+  loudness_target: -16    # LUFS; clips further off than the tolerance are flagged
+  loudness_tolerance: 3
+  face_cutoff_max: 0.2    # face crop: flag when the face sticks out of the frame this share of the clip
+  first_caption_max: 0.5  # seconds before the first caption must appear
+  max_caption_lines: 2    # caption lines allowed on screen at once
 
 # ---------------------------------------------------------------------
 # Signal map (signals.json, made during prepare)
@@ -269,6 +333,33 @@ signals:
   scene_threshold: 10
   # How much the picture moves each second (found while looking for cuts).
   motion: true
+  # Speaker changes per minute (needs diarization below). Rapid back-and-forth
+  # is marked ⇄ BACK-AND-FORTH in the transcript.
+  turn_rate: true
+
+# ---------------------------------------------------------------------
+# Who is speaking (speaker diarization, made during prepare)
+# ---------------------------------------------------------------------
+# Tells the voices apart so the transcript shows "S1: ...", "S2: ..." when
+# the speaker changes. Runs on your computer with a small voice model
+# (27 MB, downloads once into the data folder; about 2 minutes per hour of
+# speech on a recent laptop). Nothing to install, no account or token.
+#   auto = on, except in lite mode
+#   on   = always (also in lite mode)
+#   off  = never
+diarization: auto
+# How many people talk in your videos, if you know it (0 = detect it).
+# Set this if two people get the same label, or one person gets two.
+speakers: 0
+
+# Candidate shortlist (the "candidates" command, and the no-AI heuristic).
+candidates:
+  # Clips that change subject halfway lose points. How sentences are compared:
+  #   auto   = a small AI model on your computer (23 MB, downloads once);
+  #            word overlap in lite mode or if the model can't load
+  #   minilm = always try the model;  tfidf = word overlap only (no download)
+  #   off    = don't check for topic changes
+  topic_model: auto
 
 # ---------------------------------------------------------------------
 # Moment picking when running the script OUTSIDE Claude Code
@@ -289,6 +380,12 @@ ai:
   # Any other OpenAI-compatible server (e.g. a local Ollama/LM Studio).
   base_url:
   temperature: 0.4
+  # How the LLM picks moments:
+  #   judge   = scores a shortlist of candidates with a rubric, compares close
+  #             ones head to head, then a critic checks the picks (more requests,
+  #             about 10-25 per video, better picks)
+  #   oneshot = one request per part of the transcript (the older, cheaper way)
+  selection: judge
 
 # ---------------------------------------------------------------------
 # Campaign (usually set by a ./campaigns/<name>.yaml file instead)
@@ -300,6 +397,7 @@ campaign:
   required_hashtags: []   # e.g. ["#sponsored", "#brandname"]
   extra_hashtags: []      # nice-to-have tags, rotated per post
   banned_words: []        # moments containing these are skipped
+  required_terms: []      # words the captions must show, e.g. ["BrandName"] (checked after rendering)
 
 # ---------------------------------------------------------------------
 # Posting schedule (used for post_queue.csv; nothing is posted for you)

@@ -2,8 +2,11 @@
 
 * transcript_lines / format_chunk: the compact transcript Claude reads.
 * snap_moments: clean up any moments.json (word-boundary snapping, length, overlaps).
-* heuristic_pick: no-AI selection.
-* llm_pick + parse_llm_json: standalone selection through an OpenAI-compatible API.
+* generate_candidates: a shortlist of strong, distinct clip windows (the `candidates` command).
+* heuristic_pick: no-AI selection (the top candidates, spread out).
+* judge_pick: standalone selection through an OpenAI-compatible API: candidates -> rubric
+  judging -> pairwise tie-breaks -> critic (JUDGE_RUBRIC, CRITIC_QUESTIONS).
+* llm_pick + parse_llm_json: the older one-shot standalone selection (ai.selection: oneshot).
 """
 from __future__ import annotations
 
@@ -23,14 +26,15 @@ SELECTION RULES
 - Length between {min_s} and {max_s} seconds.
 - Never start or end mid-sentence (times are snapped to word boundaries automatically, with 0.3 s padding before and 0.5 s after).
 - Avoid ad reads/sponsor segments, dead air, repeated content, and anything containing banned words. Follow the campaign brief.
-- Loud peaks (LOUD), laughter (LAUGH), applause or cheering (APPLAUSE), fast excited talking (FAST), a raised voice (PITCH), strong opinions, surprising facts, conflict, emotional moments and story moments score high.
+- Loud peaks (LOUD), laughter (LAUGH), applause or cheering (APPLAUSE), fast excited talking (FAST), a raised voice (PITCH), rapid back-and-forth between speakers (BACK-AND-FORTH), strong opinions, surprising facts, conflict, emotional moments and story moments score high.
 - No overlapping clips. Spread picks across the whole video, not all from one section.
 - Most clips are one continuous stretch. If the setup and the payoff are far apart, you may join up to 3 segments into one clip (in time order, total length still {min_s}-{max_s} s). Only do this when the joined clip reads naturally with no missing context, and say so in reason. Filler words (um, uh) and long pauses are cut automatically.
 - Captions: 3 distinct variants per clip (different wording and angle: e.g. a curiosity hook, a bold quote/claim, a question to the viewer). Do NOT add hashtags or @mentions yourself; the required ones are added automatically.
 """
 
 MARKS_LEGEND = ("🔊 LOUD = loudness peak, 😂 LAUGH = laughter, 👏 APPLAUSE = applause/cheering, "
-                "⚡ FAST = unusually fast talking, ↑ PITCH = raised voice, ✂ CUT = camera/scene cut")
+                "⚡ FAST = unusually fast talking, ↑ PITCH = raised voice, ✂ CUT = camera/scene cut, "
+                "⇄ BACK-AND-FORTH = rapid speaker changes")
 
 MOMENT_SCHEMA = """\
 Output a JSON array, best clip first:
@@ -104,10 +108,14 @@ HEURISTIC_WEIGHTS = {
     "motion": 0.5,        # mean motion z-score, clipped to -1..2 (action on screen)
     "cuts": 0.2,          # scene cuts per 10 s, max 2 (visual variety)
     "music": -1.5,        # share of seconds where music > 0.5 (intros, breaks, copyright risk)
+    "back_and_forth": 0.8,  # share of seconds with turn_rate >= TURNS_FAST (needs diarization)
+    # [topics] (topics.json: sentence embeddings, or word overlap without the model)
+    "topic_shift": -1.0,  # strongest topic change in the middle half of the clip (0..2, z-score above 1)
 }
 # Thresholds for transcript marks and features.
 FAST_Z = 1.5
 PITCH_Z = 1.5
+TURNS_FAST = 9.0   # speaker changes per minute that count as rapid back-and-forth
 
 LAUGH_RE = re.compile(r"\b(ha(ha)+|lol|lmao|\(laugh\w*\)|\[laugh\w*\]|laughing|laughter)\b", re.I)
 SENT_END_RE = re.compile(r"[.!?…][\"')\]]*$")
@@ -120,10 +128,11 @@ HOT_WORDS = re.compile(r"\b(never|always|crazy|insane|secret|truth|nobody|everyo
 
 # ---------------------------------------------------------------- transcript
 def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, signals: dict | None = None) -> list[dict]:
-    """Group words into readable lines of up to ~max_line_s seconds, broken at sentence ends.
+    """Group words into readable lines of up to ~max_line_s seconds, broken at sentence ends
+    and at speaker changes (when words carry a "speaker" from diarize.load_transcript).
 
     Marks come from loudness and the text, plus signals.json when given: model-detected
-    laughter/applause, fast speech, raised pitch and scene cuts."""
+    laughter/applause, fast speech, raised pitch, scene cuts and rapid speaker changes."""
     from .signals import SignalView
     sv = SignalView(signals)
     lines, cur = [], []
@@ -132,7 +141,8 @@ def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, sig
         if not words:
             continue
         for w in words:
-            if cur and (w["start"] - cur[-1]["end"] > 1.5 or w["end"] - cur[0]["start"] > max_line_s):
+            if cur and (w["start"] - cur[-1]["end"] > 1.5 or w["end"] - cur[0]["start"] > max_line_s
+                        or w.get("speaker") != cur[-1].get("speaker")):
                 lines.append(cur)
                 cur = []
             cur.append(w)
@@ -160,7 +170,14 @@ def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, sig
             marks.append("↑ PITCH")
         if sv.count("scene_cut", a, b):
             marks.append("✂ CUT")
-        out.append({"start": a, "end": b, "text": text, "marks": marks})
+        if sv.mean("turn_rate", a, b) >= TURNS_FAST:
+            marks.append("⇄ BACK-AND-FORTH")
+        ln = {"start": a, "end": b, "text": text, "marks": marks}
+        spk = ws[0].get("speaker")
+        if spk:
+            ln["speaker"] = spk
+            ln["speaker_changed"] = not out or out[-1].get("speaker") != spk
+        out.append(ln)
     return out
 
 
@@ -179,9 +196,11 @@ def chunk_lines(lines: list[dict], minutes: float) -> list[list[dict]]:
     return chunks
 
 
-def format_line(ln: dict, hours: bool) -> str:
+def format_line(ln: dict, hours: bool, show_speaker: bool = False) -> str:
+    """[mm:ss] text  marks, with "S2: " before the text when the speaker changes (or show_speaker)."""
     m = ("  " + " ".join(ln["marks"])) if ln["marks"] else ""
-    return f"[{fmt_time(ln['start'], hours)}] {ln['text']}{m}"
+    who = f"{ln['speaker']}: " if ln.get("speaker") and (show_speaker or ln.get("speaker_changed")) else ""
+    return f"[{fmt_time(ln['start'], hours)}] {who}{ln['text']}{m}"
 
 
 # ------------------------------------------------------------------ snapping
@@ -304,6 +323,60 @@ def _snap_segments(segs, words, lo, hi, max_s, k, warnings) -> list[tuple[int, i
     return out
 
 
+# Fields the review page (`review` command) adds to a moment; carried through to clips.json.
+# (headline, cold_open and loop are moment fields of their own, handled below.)
+REVIEW_KEYS = ("approved", "reject_reason", "note", "keep_times", "original")
+
+
+def _exact_moment(m: dict, s: float, e: float, words: list[dict], lo: float, hi: float, cfg: dict,
+                  k: int, banned: list[str], warnings: list[str], loop: bool = False) -> dict | None:
+    """A moment whose times the user set by hand in the review page ("keep_times": true):
+    no snapping to sentences, only kept inside the video and joined parts tidied up. Its
+    cold_open is kept as it is when it still lies inside the clip (see _keep_cold_open)."""
+    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+    raw = _parse_segments(m.get("segments")) or [(s, e)]
+    spans: list[list[float]] = []
+    for a, b in sorted((max(a, lo), min(b, hi)) for a, b in raw):
+        if b - a < (MIN_SEGMENT_SECONDS if len(raw) > 1 else 2.0):
+            continue
+        if spans and a <= spans[-1][1] + 0.05:
+            spans[-1][1] = max(spans[-1][1], b)   # overlapping parts become one
+        else:
+            spans.append([a, b])
+    if not spans:
+        warnings.append(f"Moment {k + 1} ({fmt_time(s)}) is too short or outside the video; skipped.")
+        return None
+    if len(spans) > MAX_SEGMENTS:
+        warnings.append(f"Moment {k + 1} has {len(spans)} segments; only the first {MAX_SEGMENTS} are used.")
+        spans = spans[:MAX_SEGMENTS]
+    total = sum(b - a for a, b in spans)
+    if not min_s <= total <= max_s:
+        warnings.append(f"Moment {k + 1} ({fmt_time(spans[0][0])}) is {total:.0f}s (allowed {min_s:.0f}-"
+                        f"{max_s:.0f}s); kept as you set it.")
+    text = " … ".join(" ".join(w["word"] for w in words if a <= (w["start"] + w["end"]) / 2 <= b)
+                      for a, b in spans)
+    segs = [[round(a, 2), round(b, 2)] for a, b in spans] if len(spans) > 1 else None
+    return _moment_record(m, spans[0][0], spans[-1][1], total, text, banned, warnings, segments=segs, loop=loop)
+
+
+def _keep_cold_open(m: dict, rec: dict, words: list[dict], cold_on: bool, ignored: dict, k: int,
+                    warnings: list[str]) -> None:
+    """Cold open of an exact-times moment: used as it is when it is 2-6 s inside one part of
+    the clip (it was snapped when first rendered, so re-rendering stays cached), snapped
+    again otherwise."""
+    raw = _parse_segments([m["cold_open"]]) if isinstance(m.get("cold_open"), (list, tuple, dict)) else None
+    if raw and cold_on:
+        a, b = raw[0]
+        spans = moment_spans(rec)
+        pos = next((i for i, (x, y) in enumerate(spans) if x - 0.01 <= a and b <= y + 0.01), None)
+        offset = sum(y - x for x, y in spans[:pos]) + a - spans[pos][0] if pos is not None else -1
+        if COLD_OPEN_MIN - 0.01 <= b - a <= COLD_OPEN_MAX + 0.01 and offset >= COLD_OPEN_MIN_OFFSET:
+            rec["cold_open"] = [round(a, 2), round(b, 2)]
+            rec["duration"] = round(rec["duration"] + b - a, 2)
+            return
+    _add_cold_open(m, rec, words, cold_on, ignored, k, warnings)
+
+
 def _truthy(v) -> bool:
     return v is True or str(v).strip().lower() in ("true", "yes", "1", "on")
 
@@ -423,14 +496,18 @@ def _moment_record(m: dict, a: float, b: float, duration: float, text: str, bann
         rec["headline"] = headline
     if loop:
         rec["loop"] = True
+    rec.update({k: m[k] for k in REVIEW_KEYS if m.get(k) is not None})
     if hits:
         warnings.append(f"'{title}' contains banned word(s): {', '.join(hits)}.")
     return rec
 
 
 def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list[float] | None = None,
-                 n: int | None = None) -> tuple[list[dict], list[str]]:
-    """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings)."""
+                 n: int | None = None, prior: tuple[float, float] | None = None) -> tuple[list[dict], list[str]]:
+    """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings).
+
+    prior: the user's typical (start, end) adjustment from their review edits (taste.py),
+    added to picked times before snapping. Not applied to times the user set by hand."""
     warnings: list[str] = []
     if not words:
         raise ClipperError("The transcript has no words (silent video or no speech found).")
@@ -456,8 +533,21 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             continue
         if e < s:
             s, e = e, s
+        if m.get("keep_times"):
+            rec = _exact_moment(m, s, e, words, lo, hi, cfg, k, banned, warnings, loop=want_loop)
+            if rec:
+                cleaned.append(rec)
+                if m.get("cold_open"):
+                    _keep_cold_open(m, rec, words, cold_on, ignored, k, warnings)
+            continue
         parts = None
         raw_segs = _parse_segments(m.get("segments"))
+        if prior and any(prior) and not m.get("original"):
+            s, e = s + prior[0], max(s + prior[0] + 1.0, e + prior[1])
+            if raw_segs:
+                raw_segs = sorted(raw_segs)
+                raw_segs[0] = (raw_segs[0][0] + prior[0], raw_segs[0][1])
+                raw_segs[-1] = (raw_segs[-1][0], raw_segs[-1][1] + prior[1])
         if raw_segs:
             parts = _snap_segments(raw_segs, words, lo, hi, max_s, k, warnings)
             if parts and len(parts) == 1:
@@ -571,22 +661,28 @@ def signal_features(sv, a: float, b: float) -> dict:
         f["motion"] = max(-1.0, min(2.0, sv.mean("motion_z", a, b)))
     f["cuts"] = min(2.0, sv.count("scene_cut", a, b) / max(1.0, (b - a) / 10))
     f["music"] = sv.share_above("music", 0.5, a, b)
+    f["back_and_forth"] = sv.share_above("turn_rate", TURNS_FAST - 1e-9, a, b)
     return f
 
 
-def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dict | None = None) -> list[dict]:
-    from .signals import SignalView
-    from .transcribe import all_words
-    W = HEURISTIC_WEIGHTS
-    sv = SignalView(signals)
-    words = all_words(transcript)
-    if not words:
-        raise ClipperError("No speech found in the transcript.")
-    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+# ---------------------------------------------------------------- candidates
+# A shortlist keeps a candidate only if it overlaps every higher-scored one by less than this
+# (intersection over union), and at most CANDIDATE_SPREAD[1] of the list may sit in any
+# CANDIDATE_SPREAD[0] of the runtime, so one loud section can't fill it.
+CANDIDATE_NMS_IOU = 0.35
+CANDIDATE_SPREAD = (0.10, 0.30)
+
+
+def _banned(cfg: dict) -> list[str]:
+    return [b.lower() for b in (cfg.get("campaign") or {}).get("banned_words") or [] if b]
+
+
+def sentence_windows(words: list[dict], min_s: float, max_s: float) -> list[tuple[int, int]]:
+    """One window per sentence start: (first word, last word), ending at the first sentence
+    end past the middle of min/max (or the last one that still fits)."""
     target = (min_s + max_s) / 2
-    banned = [b.lower() for b in (cfg.get("campaign") or {}).get("banned_words") or [] if b]
     sents = _sentences(words)
-    cands = []
+    out = []
     for k, (si, _) in enumerate(sents):
         a = words[si]["start"]
         best_end = None
@@ -598,35 +694,173 @@ def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dic
                 best_end = ej
                 if d >= target:
                     break
-        if best_end is None:
+        if best_end is not None:
+            out.append((si, best_end))
+    return out
+
+
+def window_features(words: list[dict], si: int, ei: int, loud: dict, sv, topics=None) -> dict:
+    """Every HEURISTIC_WEIGHTS feature for words[si..ei] (missing = 0)."""
+    a, b = words[si]["start"], words[ei]["end"]
+    text = " ".join(w["word"] for w in words[si:ei + 1])
+    low = text.lower()
+    dur = b - a
+    first = " ".join(w["word"] for w in words[si:min(si + 12, ei + 1)])
+    laughs = len(LAUGH_RE.findall(low))
+    if sv.has_audio_events:
+        laughs = max(laughs, min(3, sv.count("laughter", a, b)))
+    f = {"loud": loud_seconds(loud, a, b) / max(1.0, dur / 10), "laugh": laughs,
+         "hot_word": len(HOT_WORDS.findall(low)), "question": low.count("?"), "exclaim": low.count("!"),
+         "digits": len(re.findall(r"\d", low)) ** 0.5,
+         "hook": 1.0 if (HOT_WORDS.search(first) or "?" in first) else 0.0,
+         "dead_air": 1.0 if (ei - si + 1) / max(dur, 1) < 1.4 else 0.0,
+         "ad": 1.0 if AD_RE.search(low) else 0.0}
+    f.update(signal_features(sv, a, b))
+    if topics:
+        f["topic_shift"] = min(2.0, max(0.0, topics.shift_in(a, b) - topics.SHIFT_Z))
+    return f
+
+
+def window_iou(a: dict, b: dict) -> float:
+    inter = min(a["end"], b["end"]) - max(a["start"], b["start"])
+    if inter <= 0:
+        return 0.0
+    return inter / (max(a["end"], b["end"]) - min(a["start"], b["start"]))
+
+
+def nms(cands: list[dict], iou: float = CANDIDATE_NMS_IOU) -> list[dict]:
+    """Non-maximum suppression: best first, drop any candidate overlapping a kept one by more
+    than `iou`."""
+    kept: list[dict] = []
+    for c in sorted(cands, key=lambda c: -c["raw"]):
+        if all(window_iou(c, k) <= iou for k in kept):
+            kept.append(c)
+    return kept
+
+
+def spread_limit(cands: list[dict], k: int, lo: float, hi: float,
+                 window_share: float = CANDIDATE_SPREAD[0], max_share: float = CANDIDATE_SPREAD[1]) -> list[dict]:
+    """Best first, up to k candidates, with at most ceil(max_share * k) of them starting within
+    any stretch of window_share of the runtime lo..hi."""
+    cap = max(1, math.ceil(max_share * k))
+    width = max(1.0, (hi - lo) * window_share)
+    chosen: list[dict] = []
+    for c in cands:
+        if len(chosen) >= k:
+            break
+        t = c["start"]
+        near = sorted(p["start"] for p in chosen if abs(p["start"] - t) <= width) + [t]
+        near.sort()
+        # Any stretch of `width` holding t can slide right until it starts at a point <= t.
+        if any(sum(1 for q in near if p <= q <= p + width) > cap for p in near if p <= t):
             continue
-        b = words[best_end]["end"]
-        text = " ".join(w["word"] for w in words[si:best_end + 1])
+        chosen.append(c)
+    return chosen
+
+
+def _fired(f: dict, loud_n: int) -> list[str]:
+    """Short labels for the features that fired, for people and agents reading the list."""
+    out = []
+    if loud_n:
+        out.append("LOUD" + ("x%d" % loud_n if loud_n > 1 else ""))
+    labels = [("laugh", "LAUGH"), ("applause", "APPLAUSE"), ("fast_speech", "FAST"), ("pitch_jump", "PITCH"),
+              ("cuts", "CUT"), ("hot_word", "strong words"), ("question", "question"), ("hook", "hook words"),
+              ("digits", "numbers")]
+    out += [lab for key, lab in labels if f.get(key, 0) > (0.1 if key in ("fast_speech", "pitch_jump") else 0)]
+    if f.get("energy_hook", 0) > 0.5:
+        out.append("loud opening")
+    if f.get("motion", 0) > 0.5:
+        out.append("motion")
+    warn = [("dead_air", "slow/dead air"), ("ad", "AD READ?"), ("topic_shift", "topic shift"), ("music", "music")]
+    out += ["-" + lab for key, lab in warn if f.get(key, 0) > (0.3 if key == "music" else 0)]
+    return out
+
+
+def generate_candidates(transcript: dict, loud: dict, signals: dict | None, cfg: dict, k: int | None = 30,
+                        topics: dict | None = None) -> list[dict]:
+    """Strong clip windows, best first: sentence-aligned, min..max seconds long, scored with
+    HEURISTIC_WEIGHTS (text, loudness, signals.json, topic shifts), de-duplicated with
+    non-maximum suppression and, when k is given, spread across the video and cut to k.
+
+    topics: a topics.build_topics() result; None computes the cheap word-overlap version."""
+    from .signals import SignalView
+    from .topics import TopicView, build_topics
+    from .transcribe import all_words
+    W = HEURISTIC_WEIGHTS
+    sv = SignalView(signals)
+    words = all_words(transcript)
+    if not words:
+        raise ClipperError("No speech found in the transcript.")
+    min_s, max_s = float(cfg["min_seconds"]), float(cfg["max_seconds"])
+    banned = _banned(cfg)
+    if topics is None:
+        sents = _sentences(words)
+        topics = build_topics([" ".join(w["word"] for w in words[a:b + 1]) for a, b in sents],
+                              [words[b]["end"] for _, b in sents], cfg, method="tfidf")
+    tv = TopicView(topics)
+    cands = []
+    for si, ei in sentence_windows(words, min_s, max_s):
+        text = " ".join(w["word"] for w in words[si:ei + 1])
         low = text.lower()
         if any(re.search(r"\b" + re.escape(bw) + r"\b", low) for bw in banned):
             continue
-        dur = b - a
-        n_words = best_end - si + 1
-        first = " ".join(w["word"] for w in words[si:min(si + 12, best_end + 1)])
-        laughs = len(LAUGH_RE.findall(low))
-        if sv.has_audio_events:
-            laughs = max(laughs, min(3, sv.count("laughter", a, b)))
-        score = 0.0
-        score += W["loud"] * loud_seconds(loud, a, b) / max(1.0, dur / 10)
-        score += W["laugh"] * laughs
-        score += W["hot_word"] * len(HOT_WORDS.findall(low))
-        score += W["question"] * low.count("?") + W["exclaim"] * low.count("!")
-        score += W["digits"] * len(re.findall(r"\d", low)) ** 0.5
-        score += W["hook"] if (HOT_WORDS.search(first) or "?" in first) else 0
-        wps = n_words / max(dur, 1)
-        score += W["dead_air"] if wps < 1.4 else 0
-        score += W["ad"] if AD_RE.search(low) else 0
-        for k, v in signal_features(sv, a, b).items():
-            score += W[k] * v
-        cands.append({"start": a, "end": b, "si": si, "ei": best_end, "raw": score, "text": text})
+        f = window_features(words, si, ei, loud, sv, tv)
+        raw = sum(W[key] * v for key, v in f.items())
+        a, b = words[si]["start"], words[ei]["end"]
+        cands.append({"start": a, "end": b, "raw": raw, "text": text, "features": f,
+                      "fired": _fired(f, loud_seconds(loud, a, b))})
     if not cands:
         raise ClipperError(f"No stretch of speech between {min_s:.0f} and {max_s:.0f} seconds was found. "
                            "Try a shorter min_seconds.")
+    cands = nms(cands)
+    if k:
+        cands = spread_limit(cands, k, words[0]["start"], words[-1]["end"])
+    hi = max(c["raw"] for c in cands)
+    lo = min(c["raw"] for c in cands)
+    for i, c in enumerate(cands, 1):
+        c["id"] = i
+        c["score"] = round(1 + 9 * ((c["raw"] - lo) / (hi - lo) if hi > lo else 1), 1)
+    return cands
+
+
+def timed_sentences(words: list[dict]) -> list[dict]:
+    """[{"t": start, "text": sentence}] for a run of words (the first/last may be partial)."""
+    return [{"t": round(words[a]["start"], 2), "text": " ".join(w["word"] for w in words[a:b + 1])}
+            for a, b in _sentences(words)] if words else []
+
+
+def candidate_record(c: dict, words: list[dict], before: float = 15.0, after: float = 10.0) -> dict:
+    """A candidate as written to candidates.json: its timed sentences and the (timed) context
+    around it, `before` seconds before and `after` seconds after."""
+    ctx_b = [w for w in words if c["start"] - before <= w["start"] < c["start"] - 0.01]
+    ctx_a = [w for w in words if c["end"] + 0.01 < w["end"] <= c["end"] + after]
+    inside = [w for w in words if c["start"] - 0.01 <= w["start"] and w["end"] <= c["end"] + 0.01]
+    return {"id": c["id"], "start": round(c["start"], 2), "end": round(c["end"], 2),
+            "duration": round(c["end"] - c["start"], 2), "score": c["score"], "raw": round(c["raw"], 3),
+            "fired": c["fired"], "features": {key: round(float(v), 3) for key, v in c["features"].items() if v},
+            "text": c["text"], "sentences": timed_sentences(inside),
+            "context_before": timed_sentences(ctx_b), "context_after": timed_sentences(ctx_a)}
+
+
+def load_topics(folder: Path | None, transcript: dict, cfg: dict) -> dict:
+    """Topic shifts for this transcript (topics.json in the folder, built when missing/stale)."""
+    from .topics import build_topics
+    from .transcribe import all_words
+    words = all_words(transcript)
+    sents = _sentences(words)
+    return build_topics([" ".join(w["word"] for w in words[a:b + 1]) for a, b in sents],
+                        [words[b]["end"] for _, b in sents], cfg, folder)
+
+
+# ----------------------------------------------------------------- heuristic
+def heuristic_pick(transcript: dict, loud: dict, cfg: dict, n: int, signals: dict | None = None,
+                   topics: dict | None = None) -> list[dict]:
+    """No-AI selection: generate_candidates(), then the top n, spread out and not overlapping."""
+    from .signals import SignalView
+    from .transcribe import all_words
+    sv = SignalView(signals)
+    words = all_words(transcript)
+    cands = generate_candidates(transcript, loud, signals, cfg, k=None, topics=topics)
     total = words[-1]["end"] - words[0]["start"]
     spread = max(30.0, total / max(n, 1) * 0.5)
     picked: list[dict] = []
@@ -678,6 +912,8 @@ def _reason(c: dict, loud: dict, sv=None) -> str:
         bits.append("raised voice")
     if sv and sv.share_above("speech_rate_z", FAST_Z, c["start"], c["end"]) > 0.1:
         bits.append("fast talking")
+    if sv and sv.share_above("turn_rate", TURNS_FAST - 1e-9, c["start"], c["end"]) > 0.2:
+        bits.append("back-and-forth")
     hw = len(HOT_WORDS.findall(c["text"]))
     if hw:
         bits.append(f"{hw} strong words")
@@ -696,8 +932,10 @@ PROVIDERS = {
 }
 
 
-def parse_llm_json(text: str) -> list[dict]:
-    """Pull a list of moments out of a messy LLM reply. Raises ValueError if hopeless."""
+def parse_json_objects(text: str) -> list[dict]:
+    """Pull a list of JSON objects out of a messy LLM reply (code fences, trailing commas,
+    single quotes, unquoted keys, prose around it, {"moments": [...]} wrappers).
+    Raises ValueError if hopeless."""
     if not text or not text.strip():
         raise ValueError("empty response")
     t = text.strip()
@@ -746,16 +984,21 @@ def parse_llm_json(text: str) -> list[dict]:
     if data is None:
         raise ValueError("no JSON found in response")
     if isinstance(data, dict):
-        for key in ("moments", "clips", "results", "data", "items"):
+        for key in ("moments", "clips", "results", "data", "items", "candidates", "scores", "reviews"):
             if isinstance(data.get(key), list):
                 data = data[key]
                 break
         else:
             data = [data]
+    if not isinstance(data, list):
+        raise ValueError("JSON wasn't a list or an object")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def parse_llm_json(text: str) -> list[dict]:
+    """Pull a list of moments out of a messy LLM reply. Raises ValueError if hopeless."""
     out = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
+    for item in parse_json_objects(text):
         s = item.get("start", item.get("start_time", item.get("from")))
         e = item.get("end", item.get("end_time", item.get("to")))
         segs = _parse_segments(item.get("segments") or item.get("parts"))
@@ -796,9 +1039,13 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
         parts.append("CAMPAIGN BRIEF (follow it):\n" + str(camp["brief"]).strip())
     if camp.get("banned_words"):
         parts.append("BANNED WORDS (never pick a moment containing these): " + ", ".join(camp["banned_words"]))
+    from .taste import load, taste_section
+    taste = taste_section(load(cfg), cfg.get("niche"))
+    if taste:
+        parts.append(taste)
     parts.append(MOMENT_SCHEMA)
     parts.append("Reply with ONLY the JSON array.\n\nTRANSCRIPT ([time] text; " + MARKS_LEGEND + "):")
-    parts.append("\n".join(format_line(ln, hours) for ln in lines))
+    parts.append("\n".join(format_line(ln, hours, show_speaker=i == 0) for i, ln in enumerate(lines)))
     return "\n\n".join(parts)
 
 
@@ -871,16 +1118,403 @@ def llm_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str,
     return found
 
 
+# ------------------------------------------------------------ judge + critic
+# Standalone LLM selection in three phases: rubric judging of the candidate shortlist,
+# pairwise tie-breaks between close scores, then a critic pass that tries to break each pick.
+RUBRIC_WEIGHTS = {"hook": 0.35, "standalone": 0.2, "payoff": 0.2, "emotion": 0.15, "brief_fit": 0.1}
+
+JUDGE_RUBRIC = """\
+JUDGING RUBRIC (score every candidate 0-10 on each, with one short reason)
+- hook: the first 2 seconds stop a scrolling viewer (a claim, conflict, question, or surprising line; not a greeting or setup).
+- standalone: understandable with zero context; no unexplained "he"/"that" pointing outside the clip.
+- payoff: ends on a punchline, answer, reveal or strong statement, not a trailing thought.
+- emotion: laughter, anger, surprise, vulnerability, excitement.
+- brief_fit: matches the campaign brief and avoids banned words (10 if there's no brief).
+- total = 0.35*hook + 0.2*standalone + 0.2*payoff + 0.15*emotion + 0.1*brief_fit.
+Also give suggested_start / suggested_end (seconds): tightened so the clip starts on the hook and ends on the payoff, anywhere inside the window or its context ({min_s}-{max_s} s long). Plus a short title and 3 captions.
+Joining: most clips are one continuous stretch. If the setup and the payoff are far apart, you may propose "segments": up to 3 [start, end] parts in time order (total {min_s}-{max_s} s). Only do this when the joined clip reads naturally with no missing context, and say so in reason.
+"""
+
+CRITIC_QUESTIONS = """\
+(1) Does the first sentence need something said before the clip?
+(2) Is the first line a hook, or is the hook later; if later, where?
+(3) Does it end on a payoff or trail off?
+(4) Any banned words, sponsor read, or a claim that could be misleading out of context?
+(5) If it joins segments: does every cut read naturally, with nothing missing in between?"""
+
+JUDGE_PROMPT = """\
+You are a senior short-form editor for TikTok, Reels and Shorts. Below are candidate clips from one {niche} video, \
+each with a little context before and after. Score every candidate with the rubric. Be harsh: most candidates should \
+score under 6. Judge only what is in the transcript; do not invent visuals. If a better start or end is inside the \
+window or its context, give it as suggested_start / suggested_end (seconds). Return a JSON array: [{{"id", "hook", \
+"standalone", "payoff", "emotion", "brief_fit", "total", "reason", "suggested_start", "suggested_end", "title", \
+"captions": [3]}}] (add "segments": [[start, end], ...] only for a joined clip)."""
+
+PAIRWISE_PROMPT = """\
+Two clips from the same video. Which would get more completed views from a cold audience? \
+Answer {"winner": "A"|"B", "why": "<one line>"}."""
+
+CRITIC_PROMPT = """\
+You are reviewing clips before they are posted. For each clip, try to break it:
+{questions}
+Return [{{"id", "verdict": "keep"|"fix"|"replace", "new_start", "new_end", "problem"}}]. \
+For "fix", give the corrected new_start / new_end in seconds (inside the clip or its context; for a joined clip you may \
+instead give "new_segments": [[start, end], ...], or one stretch to stop joining). Use "replace" only when no fix helps."""
+
+JUDGE_BATCH = 12          # candidates per judging request
+PAIRWISE_MAX = 10         # pairwise comparisons per run (2 requests each)
+CRITIC_ROUNDS = 2
+
+
+def rubric_total(j: dict, has_brief: bool = False) -> float:
+    """The weighted total from the five rubric scores (each clamped to 0-10). A missing
+    brief_fit counts as 10 without a brief and 5 with one; other missing scores count as 0."""
+    tot = 0.0
+    for key, w in RUBRIC_WEIGHTS.items():
+        v = _num(j.get(key))
+        if v is None:
+            v = (5.0 if has_brief else 10.0) if key == "brief_fit" else 0.0
+        tot += w * max(0.0, min(10.0, v))
+    return round(tot, 2)
+
+
+def _num(v) -> float | None:
+    try:
+        return None if v is None or v == "" else float(parse_time(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _cand_id(v) -> int | None:
+    try:
+        return int(str(v).strip().lstrip("#"))
+    except (TypeError, ValueError):
+        return None
+
+
+def format_candidate(rec: dict) -> str:
+    """A candidates.json record as prompt text (times in seconds)."""
+    out = [f"#{rec['id']} window [{rec['start']:.1f} - {rec['end']:.1f}] ({rec['duration']:.0f}s)"
+           + (f"  signals: {', '.join(rec['fired'])}" if rec.get("fired") else "")]
+    if rec.get("context_before"):
+        out.append("  CONTEXT before (not in the clip): ..." +
+                   " ".join(f"[{s['t']:.1f}] {s['text']}" for s in rec["context_before"]))
+    out += [f"  [{s['t']:.1f}] {s['text']}" for s in rec.get("sentences") or [{"t": rec["start"], "text": rec["text"]}]]
+    if rec.get("context_after"):
+        out.append("  CONTEXT after (not in the clip): " +
+                   " ".join(f"[{s['t']:.1f}] {s['text']}" for s in rec["context_after"]) + "...")
+    return "\n".join(out)
+
+
+def _brief_parts(cfg: dict, taste: bool = False) -> list[str]:
+    camp = cfg.get("campaign") or {}
+    parts = []
+    if camp.get("brief"):
+        parts.append("CAMPAIGN BRIEF:\n" + str(camp["brief"]).strip())
+    if camp.get("banned_words"):
+        parts.append("BANNED WORDS: " + ", ".join(camp["banned_words"]))
+    if taste:
+        from .taste import load, taste_section
+        sec = taste_section(load(cfg), cfg.get("niche"))
+        if sec:
+            parts.append(sec)
+    return parts
+
+
+def judge_extras(cfg: dict) -> str:
+    """Optional moment fields the judge may add: headline always, cold_open / loop when on."""
+    out = ['Optional "headline": up to 6 words shown on screen for the first seconds (when headlines are on): '
+           "a curiosity hook, not a spoiler, no clickbait lies."]
+    if feature_mode(cfg, "cold_open") == "auto":
+        out.append(COLD_OPEN_RULE.lstrip("- "))
+    if feature_mode(cfg, "loop_endings") == "auto":
+        out.append(LOOP_RULE.lstrip("- "))
+    return "\n".join(out)
+
+
+def critic_questions(cfg: dict) -> str:
+    q = CRITIC_QUESTIONS
+    if feature_mode(cfg, "cold_open") == "auto":
+        q += ("\n(6) If it has a cold_open: is that the strongest line, and does the clip still make sense "
+              "after the cut back to its start? If not, drop it (\"cold_open\": null) or move it.")
+    return q
+
+
+def build_judge_prompt(recs: list[dict], cfg: dict) -> str:
+    parts = [JUDGE_PROMPT.format(niche=cfg.get("niche") or "long-form"),
+             JUDGE_RUBRIC.format(min_s=cfg["min_seconds"], max_s=cfg["max_seconds"]), judge_extras(cfg)]
+    parts += _brief_parts(cfg, taste=True)
+    parts.append("CANDIDATES:\n\n" + "\n\n".join(format_candidate(r) for r in recs))
+    parts.append("Reply with ONLY the JSON array, one object per candidate.")
+    return "\n\n".join(parts)
+
+
+def _ask_json(caller, prompt: str, what: str) -> list[dict]:
+    """caller(prompt) -> parsed JSON objects, with one stricter retry. [] if still unreadable."""
+    for attempt in range(2):
+        reply = caller(prompt if attempt == 0 else prompt + "\n\nIMPORTANT: output must be valid JSON only.")
+        try:
+            return parse_json_objects(reply)
+        except ValueError as e:
+            log(f"Couldn't read the AI's {what} ({e})" + ("; retrying once." if attempt == 0 else "; skipping it."))
+    return []
+
+
+def judge_candidates(recs: list[dict], cfg: dict, caller, batch: int = JUDGE_BATCH) -> dict[int, dict]:
+    """Phase 1: rubric scores for every candidate. {id: judgment with our own 'total'}."""
+    has_brief = bool((cfg.get("campaign") or {}).get("brief"))
+    by_id = {r["id"]: r for r in recs}
+    out: dict[int, dict] = {}
+    for i in range(0, len(recs), batch):
+        part = recs[i:i + batch]
+        log(f"Judging candidates {i + 1}-{i + len(part)} of {len(recs)}...")
+        for j in _ask_json(caller, build_judge_prompt(part, cfg), "scores"):
+            cid = _cand_id(j.get("id"))
+            if cid not in by_id or cid in out:
+                continue
+            j = dict(j, id=cid)
+            j["model_total"] = _num(j.get("total"))
+            j["total"] = rubric_total(j, has_brief)
+            out[cid] = j
+    return out
+
+
+def _pair_text(rec: dict, j: dict | None) -> str:
+    a, b = _clip_bounds(rec, j)
+    words = " ".join(s["text"] for s in (rec.get("sentences") or []) if a - 0.5 <= s["t"] <= b) or rec["text"]
+    return f"[{a:.1f} - {b:.1f}] {words}"
+
+
+def pairwise(rec_a: dict, rec_b: dict, caller, ja: dict | None = None, jb: dict | None = None) -> tuple[int | None, list]:
+    """Phase 2: ask twice with A/B swapped. Returns (winner id or None when the two orders
+    disagree or a reply is unreadable, [the two raw answers])."""
+    answers = []
+    for first, second in ((rec_a, rec_b), (rec_b, rec_a)):
+        prompt = (PAIRWISE_PROMPT + f"\n\nCLIP A:\n{_pair_text(first, ja if first is rec_a else jb)}"
+                  f"\n\nCLIP B:\n{_pair_text(second, jb if second is rec_b else ja)}\n\nReply with ONLY the JSON object.")
+        got = _ask_json(caller, prompt, "comparison")
+        w = str((got[0] if got else {}).get("winner", "")).strip().upper()[:1]
+        answers.append(w)
+    first_pick = rec_a["id"] if answers[0] == "A" else rec_b["id"] if answers[0] == "B" else None
+    second_pick = rec_b["id"] if answers[1] == "A" else rec_a["id"] if answers[1] == "B" else None
+    return (first_pick if first_pick is not None and first_pick == second_pick else None), answers
+
+
+def tie_break(ranked: list[int], judged: dict[int, dict], by_id: dict[int, dict], caller, n: int,
+              max_pairs: int = PAIRWISE_MAX) -> tuple[list[int], list[dict]]:
+    """One pass down the top ~2n: neighbours within 1 point are compared head to head, and
+    the lower one moves up only if it wins in both orders (its score then becomes 0.1 above
+    the loser's, as "rank_total", so later sorting by score keeps the new order)."""
+    order = list(ranked)
+    log_rows: list[dict] = []
+    top = min(len(order), 2 * n)
+    for i in range(top - 1):
+        if len(log_rows) >= max_pairs:
+            break
+        a, b = order[i], order[i + 1]
+        if judged[a]["total"] - judged[b]["total"] > 1.0:
+            continue
+        win, answers = pairwise(by_id[a], by_id[b], caller, judged[a], judged[b])
+        log_rows.append({"a": a, "b": b, "answers": answers, "winner": win})
+        if win == b:
+            order[i], order[i + 1] = b, a
+            judged[b]["rank_total"] = round(judged[a].get("rank_total", judged[a]["total"]) + 0.1, 2)
+    return order, log_rows
+
+
+def _clip_bounds(rec: dict, j: dict | None, start_key: str = "suggested_start",
+                 end_key: str = "suggested_end") -> tuple[float, float]:
+    """The judge's start/end when they make sense (inside the window and its context, end
+    after start), else the window's own."""
+    lo = (rec["context_before"][0]["t"] if rec.get("context_before") else rec["start"]) - 1.0
+    hi = rec["end"] + 11.0   # candidate_record shows 10 s after
+    a, b = rec["start"], rec["end"]
+    if j:
+        s, e = _num(j.get(start_key)), _num(j.get(end_key))
+        if s is not None and lo <= s < b:
+            a = s
+        if e is not None and a < e <= hi:
+            b = e
+    return a, b
+
+
+def _to_moment(rec: dict, j: dict) -> dict:
+    a, b = _clip_bounds(rec, j)
+    caps = j.get("captions") or []
+    m = {"start": round(a, 2), "end": round(b, 2), "title": str(j.get("title") or "").strip(),
+         "score": round(max(1.0, j.get("rank_total", j["total"])), 1), "reason": str(j.get("reason") or "").strip(),
+         "captions": [caps] if isinstance(caps, str) else list(caps)[:3], "candidate": rec["id"],
+         "rubric": {key: _num(j.get(key)) for key in RUBRIC_WEIGHTS}}
+    segs = _parse_segments(j.get("segments"))
+    if segs and len(segs) > 1:
+        m["segments"] = [[round(s, 2), round(e, 2)] for s, e in segs]
+        m["start"], m["end"] = m["segments"][0][0], m["segments"][-1][1]
+    # Optional fields, validated later by snap_moments (and ignored there when their setting is off).
+    if str(j.get("headline") or "").strip():
+        m["headline"] = str(j["headline"]).strip()
+    if j.get("cold_open"):
+        m["cold_open"] = j["cold_open"]
+    if _truthy(j.get("loop")):
+        m["loop"] = True
+    return m
+
+
+def build_critic_prompt(moms: list[dict], by_id: dict[int, dict], cfg: dict) -> str:
+    parts = [CRITIC_PROMPT.format(questions=critic_questions(cfg))] + _brief_parts(cfg)
+    clips = []
+    for m in moms:
+        rec = by_id[m["candidate"]]
+        spans = moment_spans(m)
+        inside = [s for s in (rec.get("context_before") or []) + (rec.get("sentences") or []) +
+                  (rec.get("context_after") or []) if any(a - 0.5 <= s["t"] < b for a, b in spans)]
+        head = (f"#{rec['id']} clip " + " + ".join(f"[{a:.1f} - {b:.1f}]" for a, b in spans) +
+                (" (joined)" if len(spans) > 1 else "") + f" \"{m['title']}\"" +
+                (f" cold_open {m['cold_open']}" if m.get("cold_open") else "") + (" loop" if m.get("loop") else ""))
+        clips.append(head + "\n" + format_candidate(rec).split("\n", 1)[1] +
+                     "\n  (the clip plays: " + " ".join(f"[{s['t']:.1f}] {s['text']}" for s in inside) + ")")
+    parts.append("CLIPS (with their context):\n\n" + "\n\n".join(clips))
+    parts.append("Reply with ONLY the JSON array, one object per clip.")
+    return "\n\n".join(parts)
+
+
+def _apply_fix(m: dict, rec: dict, v: dict) -> None:
+    """Apply a critic 'fix' to moment m: new_segments (joined), or new_start/new_end (one
+    stretch; on a joined clip they move its outer edges), and a moved or dropped cold_open.
+    Nonsense times are ignored."""
+    if "cold_open" in v:
+        if v["cold_open"]:
+            m["cold_open"] = v["cold_open"]
+        else:
+            m.pop("cold_open", None)
+    segs = _parse_segments(v.get("new_segments"))
+    if segs and len(segs) > 1:
+        m["segments"] = [[round(s, 2), round(e, 2)] for s, e in segs]
+        m["start"], m["end"] = m["segments"][0][0], m["segments"][-1][1]
+        return
+    ns, ne = (segs[0] if segs else (_num(v.get("new_start")), _num(v.get("new_end"))))
+    if m.get("segments") and not segs:
+        first, last = m["segments"][0], m["segments"][-1]
+        if ns is not None and ns < first[1] - 1:
+            first[0] = round(ns, 2)
+        if ne is not None and ne > last[0] + 1:
+            last[1] = round(ne, 2)
+        m["start"], m["end"] = first[0], last[1]
+        return
+    if ns is None and ne is None:
+        return
+    m.pop("segments", None)
+    a, b = _clip_bounds(rec, {"suggested_start": m["start"] if ns is None else ns,
+                              "suggested_end": m["end"] if ne is None else ne})
+    m["start"], m["end"] = round(a, 2), round(b, 2)
+
+
+def critic_pass(moms: list[dict], pool: list[int], judged: dict[int, dict], by_id: dict[int, dict],
+                cfg: dict, caller, rounds: int = CRITIC_ROUNDS) -> tuple[list[dict], list[dict]]:
+    """Phase 3: the critic reviews the picks; fixes are applied, and a 'replace' promotes the
+    next-best candidate that doesn't overlap, which is critiqued in the next round (max
+    `rounds`; after the last one a replacement is used unreviewed)."""
+    chosen = list(moms)
+    used = {m["candidate"] for m in moms}
+    review = [m["candidate"] for m in moms]
+    notes: list[dict] = []
+
+    def promote() -> dict | None:
+        for cid in pool:
+            if cid in used:
+                continue
+            m = _to_moment(by_id[cid], judged[cid])
+            if any(spans_overlap(m, c) for c in chosen):
+                continue
+            used.add(cid)
+            return m
+        return None
+
+    for rnd in range(1, rounds + 1):
+        if not review:
+            break
+        todo = [m for m in chosen if m["candidate"] in review]
+        log(f"Critic round {rnd}: reviewing {len(todo)} clip(s)...")
+        verdicts = {_cand_id(v.get("id")): v for v in _ask_json(caller, build_critic_prompt(todo, by_id, cfg), "review")}
+        review = []
+        for m in todo:
+            v = verdicts.get(m["candidate"]) or {"verdict": "keep", "problem": "(no review returned)"}
+            verdict = str(v.get("verdict", "keep")).lower().strip()
+            note = {"round": rnd, "id": m["candidate"], "verdict": verdict, "problem": str(v.get("problem") or "")}
+            if verdict == "fix":
+                _apply_fix(m, by_id[m["candidate"]], v)
+                note["applied"] = [m["start"], m["end"]] + ([m["segments"]] if m.get("segments") else [])
+                if note["problem"]:
+                    m["reason"] = (m["reason"] + f" | critic fixed: {note['problem']}").strip(" |")
+            elif verdict == "replace":
+                chosen.remove(m)
+                new = promote()
+                note["replaced_by"] = new["candidate"] if new else None
+                if new:
+                    chosen.append(new)
+                    if rnd < rounds:
+                        review.append(new["candidate"])
+                    else:
+                        new["reason"] = (new["reason"] + " | (replacement, not reviewed by the critic)").strip(" |")
+            notes.append(note)
+    chosen.sort(key=lambda m: -m["score"])
+    return chosen, notes
+
+
+def judge_pick(transcript: dict, loud: dict, cfg: dict, n: int, provider: str, caller=None,
+               signals: dict | None = None, topics: dict | None = None, report: dict | None = None,
+               k: int | None = None) -> list[dict]:
+    """Candidates -> rubric judging -> pairwise tie-breaks -> critic. caller(prompt) -> str can
+    be injected for testing. `report` (a dict) is filled with every phase's results."""
+    from .transcribe import all_words
+    caller = caller or (lambda pr: call_llm(pr, cfg, provider))
+    words = all_words(transcript)
+    k = k or max(30, 3 * n)
+    cands = generate_candidates(transcript, loud, signals, cfg, k=k, topics=topics)
+    recs = [candidate_record(c, words) for c in cands]
+    by_id = {r["id"]: r for r in recs}
+    judged = judge_candidates(recs, cfg, caller)
+    if not judged:
+        raise ValueError("the AI returned no usable scores")
+    ranked = sorted(judged, key=lambda cid: (-judged[cid]["total"], cid))
+    ranked, pairs = tie_break(ranked, judged, by_id, caller, n)
+    chosen: list[dict] = []
+    for cid in ranked:
+        if len(chosen) >= n:
+            break
+        m = _to_moment(by_id[cid], judged[cid])
+        if not any(spans_overlap(m, c) for c in chosen):
+            chosen.append(m)
+    chosen, notes = critic_pass(chosen, ranked, judged, by_id, cfg, caller)
+    for m in chosen:
+        if not m["title"]:
+            m["title"] = _title(by_id[m["candidate"]]["text"])
+    if report is not None:
+        report.update({"version": 1, "provider": provider, "candidates": len(recs),
+                       "judged": [judged[cid] for cid in ranked], "pairwise": pairs, "critic": notes,
+                       "picked": [m["candidate"] for m in chosen]})
+    log(f"Judged {len(judged)} candidates, {len(pairs)} tie-break(s), "
+        f"{sum(1 for x in notes if x['verdict'] != 'keep')} critic change(s).")
+    return chosen
+
+
+def selection_style(cfg: dict) -> str:
+    """judge (candidates -> rubric -> tie-breaks -> critic) or oneshot (one prompt per chunk)."""
+    v = str((cfg.get("ai") or {}).get("selection", "judge")).lower()
+    return "oneshot" if v in ("oneshot", "one-shot", "one_shot", "simple") else "judge"
+
+
 def pick_moments(transcript: dict, loud: dict, cfg: dict, n: int, mode: str,
-                 signals: dict | None = None) -> list[dict]:
+                 signals: dict | None = None, topics: dict | None = None, report: dict | None = None) -> list[dict]:
     mode = (mode or "heuristic").lower()
     if mode == "heuristic":
-        return heuristic_pick(transcript, loud, cfg, n, signals)
+        return heuristic_pick(transcript, loud, cfg, n, signals, topics)
     try:
+        if selection_style(cfg) == "judge":
+            return judge_pick(transcript, loud, cfg, n, mode, signals=signals, topics=topics, report=report)
         return llm_pick(transcript, loud, cfg, n, mode, signals=signals)
     except ValueError as e:
         log(f"AI selection failed ({e}); using the no-AI heuristic instead.")
-        return heuristic_pick(transcript, loud, cfg, n, signals)
+        return heuristic_pick(transcript, loud, cfg, n, signals, topics)
 
 
 def load_moments(path: Path) -> list[dict]:
