@@ -7,7 +7,8 @@ Creates a 3-minute synthetic video (test pattern + tone with a loud section), a 
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
 three reframe modes, heuristic mode, batch mode, the LLM JSON parser, the
 selection benchmark on its synthetic cases, tighter/joined clips, and the 4:5 / 1:1
-sizes, .srt files and --no-burn.
+sizes, .srt files, --no-burn, the review editor (local server API + re-render) and
+audio-first downloads (fake yt-dlp).
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
@@ -142,7 +143,7 @@ def frame(video: Path, t: float, out: Path) -> None:
                     "-frames:v", "1", "-vf", "scale=360:640", str(out)], check=True)
 
 
-# A stand-in for yt-dlp (step 16): "downloads" by cutting the local test video with ffmpeg,
+# A stand-in for yt-dlp (step 22): "downloads" by cutting the local test video with ffmpeg,
 # and logs each call, so the audio-first path runs end to end without the network.
 FAKE_YTDLP = """
 import json, os, subprocess
@@ -224,6 +225,126 @@ def psnr(a: Path, b: Path) -> float:
     return float(m.group(1)) if m else 0.0
 
 
+def review_step(base: Path, folder: Path, yaml_path: Path, yaml_before: str) -> None:
+    """The review editor: start the local server, edit a clip through its API, re-render it."""
+    print("\n[21] review editor (local server: edit a clip, re-render; cold open, loop, headline, 4:5 kept)")
+    mpath = folder / "moments_review.json"
+    mpath.write_text(json.dumps([
+        {"start": 10.0, "end": 41.0, "cold_open": [24.0, 28.5], "title": "Cold open", "score": 9,
+         "captions": ["a", "b", "c"]},
+        {"start": 100.0, "end": 125.0, "title": "Tight one", "score": 8, "headline": "Nudge me",
+         "captions": ["d", "e", "f"]},
+        {"start": 128.0, "end": 165.0, "segments": [[128.0, 140.0], [150.0, 165.0]], "loop": True,
+         "title": "Joined loop", "score": 7, "captions": ["g", "h", "i"]},
+    ]), encoding="utf-8")
+    yaml_path.write_text(yaml_before + "cold_open: auto\nloop_endings: auto\n", encoding="utf-8")
+    try:
+        run(["render", str(folder), "--moments", str(mpath), "--reframe", "blur", "--aspect", "4:5",
+             "--headline", "on", "--campaign", "acme"], base)
+        _review_server_checks(base, folder)
+    finally:
+        yaml_path.write_text(yaml_before, encoding="utf-8")
+
+
+def _review_server_checks(base: Path, folder: Path) -> None:
+    import os
+    import re
+    import time
+    import urllib.error
+    import urllib.request
+    before = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    check(len(before) == 3 and any(c.get("cold_open") for c in before), "review: 3 clips rendered, one with a cold open")
+    log_path = base / "review server.log"
+    with open(log_path, "w", encoding="utf-8") as out:
+        proc = subprocess.Popen([PY, str(CLI), "review", str(folder), "--port", "0", "--no-open"], cwd=str(base),
+                                stdout=out, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        url, text = None, ""
+        for _ in range(300):
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            found = re.search(r"REVIEW_URL: (\S+)", text)
+            if found or proc.poll() is not None:
+                url = found.group(1) if found else None
+                break
+            time.sleep(0.2)
+        check(bool(url) and url.startswith("http://127.0.0.1:"), f"review server listens on 127.0.0.1 ({url})")
+        if not url:
+            print(text[-2000:])
+            return
+
+        def call(path, body=None, base_url=url):
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            req = urllib.request.Request(base_url + path, data=data,
+                                         headers={"Content-Type": "application/json"} if data else {})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    raw = r.read()
+                    return r.status, (json.loads(raw) if path.startswith("api/") else raw.decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, None
+
+        st, page = call("")
+        check(st == 200 and 'src="editor.js"' in (page or ""), "review page served with the editor")
+        root = url.rsplit("/", 2)[0] + "/"
+        check(call("api/clips", base_url=root)[0] == 404, "request without the token is refused")
+        st, d = call("api/clips")
+        clips = (d or {}).get("clips") or []
+        check(st == 200 and len(clips) == len(before), f"api/clips lists {len(clips)} clips")
+        if not clips:
+            return
+        i = next((k for k, c in enumerate(clips) if c["title"] == "Tight one"), 0)
+        new_end = round(clips[i]["end"] - 5, 2)
+        st, r = call(f"api/moment/{i}", {"end": new_end, "approved": True})
+        check(st == 200 and "times" in (r or {}).get("changed", []), "moment edit saved")
+        check((folder / "moments.prev.json").exists() and (folder / "edits.jsonl").exists(),
+              "moments.prev.json + edits.jsonl written")
+        prof = Path(os.environ["AI_CLIPPER_PROFILE_DIR"])
+        last = json.loads((folder / "edits.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        check(last.get("v") == 2 and last.get("features", {}).get("first_line") and
+              "signals" in last.get("features", {}), "edit event has the clip features (incl. signals)")
+        check((prof / "edits.jsonl").exists() and (prof / "preferences.json").exists(),
+              "taste profile updated in the (isolated) data folder")
+        st, _ = call("api/render", {})
+        check(st == 202, "re-render started")
+        status = {}
+        for _ in range(600):
+            st, status = call("api/status")
+            if status and not status.get("running"):
+                break
+            time.sleep(0.5)
+        check(bool(status) and status.get("done") and not status.get("error"), f"re-render finished ({status})")
+        after = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+        d1 = float(probe(folder / after[i]["file"])["format"]["duration"])
+        check(d1 < before[i]["duration"] - 3 and abs(d1 - after[i]["duration"]) <= 0.15,
+              f"edited clip is shorter: {before[i]['duration']:.2f}s -> {d1:.2f}s (clips.json {after[i]['duration']})")
+        check(after[i].get("approved") is True and after[i].get("keep_times") is True,
+              "approval and exact times carried into clips.json")
+        check(after[i].get("headline") == "Nudge me", "headline kept through the review re-render")
+        check(all(c.get("width") == 1080 and c.get("height") == 1350 for c in after),
+              "re-render kept the 4:5 size from the last render (render_args.json)")
+        co_b = next((c for c in before if c.get("cold_open")), {})
+        co_a = next((c for c in after if c.get("title") == co_b.get("title")), {})
+        check(bool(co_b) and co_a.get("cold_open") == co_b.get("cold_open"), "cold open kept unchanged")
+        lp_b = next((c for c in before if c.get("title") == "Joined loop"), {})
+        lp_a = next((c for c in after if c.get("title") == "Joined loop"), {})
+        check(lp_a.get("loop") == lp_b.get("loop") and lp_a.get("segments") == lp_b.get("segments"),
+              "joined loop clip kept unchanged")
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        check(text.count("Rendering ") == 1 and text.count("same settings (cached)") == len(after) - 1,
+              "only the edited clip was rendered again; the others came from the cache")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    p = run(["profile", "--show"], base)
+    check("Reviewed clips: 1 (approved 1, rejected 0)" in p.stdout, "profile --show summarises the review edit")
+    p = run(["profile", "--reset"], base)
+    check("Deleted your taste profile" in p.stdout and not Path(os.environ["AI_CLIPPER_PROFILE_DIR"]).exists(),
+          "profile --reset deletes the profile")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
@@ -235,6 +356,8 @@ def main() -> int:
         shutil.rmtree(base)
     base.mkdir(parents=True)
     print(f"Work dir: {base}")
+    # The taste profile (learned from review edits) goes here, never into the real one.
+    os.environ["AI_CLIPPER_PROFILE_DIR"] = str(base / "taste profile")
     if a.lite:
         (base / "clipper.yaml").write_text("performance: lite\n", encoding="utf-8")
 
@@ -276,6 +399,40 @@ def main() -> int:
               "signals: motion + audio events (or a logged skip) in normal mode")
     p = run(["prepare", str(vid), "--out", str(folder), "--model", "tiny"], base)
     check("PROGRESS signals 100.0% cached" in p.stdout, "signals cached on the second prepare")
+    if a.lite:
+        check(not (folder / "speakers.json").exists() and "turn_rate" in sig.get("skipped", {}),
+              "diarization off in lite mode (no speakers.json, no turn_rate)")
+
+    print("\n[3b] speaker diarization forced on (own folder; the test tone is not a real voice)")
+    # Runs the real model path (download, features, ONNX, clustering) even in lite mode. The tone
+    # has no voices to tell apart, so this checks the plumbing and formats, not the accuracy
+    # (tests/test_diarize.py covers the clustering logic).
+    sdir = base / "speakers run"
+    sdir.mkdir()
+    (sdir / "clipper.yaml").write_text((base / "clipper.yaml").read_text(encoding="utf-8")
+                                       if (base / "clipper.yaml").exists() else "", encoding="utf-8")
+    with open(sdir / "clipper.yaml", "a", encoding="utf-8") as fh:
+        fh.write("diarization: on\n")
+    sfold = sdir / "clips-output" / "test-video"
+    sfold.mkdir(parents=True)
+    (sfold / "transcript.json").write_text(json.dumps(fake_transcript()), encoding="utf-8")
+    p = run(["prepare", str(vid), "--out", str(sfold), "--model", "tiny"], sdir)
+    spk = json.loads((sfold / "speakers.json").read_text(encoding="utf-8")) if (sfold / "speakers.json").exists() else None
+    n_words = sum(len(s_["words"]) for s_ in fake_transcript()["segments"])
+    if spk is None:
+        check("Speakers: skipped" in p.stdout, "diarization ran, or logged a one-line skip (no network?)")
+    else:
+        check(spk.get("count", 0) >= 1 and len(spk.get("words", [])) == n_words,
+              f"speakers.json: {spk.get('count')} speaker(s), one label per word")
+        check(all({"start", "end", "speaker"} <= set(t_) for t_ in spk["turns"]), "speakers.json turns have start/end/speaker")
+        ssig = json.loads((sfold / "signals.json").read_text(encoding="utf-8"))
+        check(len(ssig["series"].get("turn_rate", [])) == ssig["seconds"], "signals.json has a turn_rate series")
+        p = run(["transcript", str(sfold), "--minutes", "1"], sdir)
+        check("# Speakers (" in p.stdout and "] S1: " in p.stdout, "transcript labels the speakers")
+        raw = json.loads((sfold / "transcript.json").read_text(encoding="utf-8"))
+        check("speaker" not in raw["segments"][0]["words"][0], "transcript.json itself is unchanged")
+        p = run(["prepare", str(vid), "--out", str(sfold), "--model", "tiny"], sdir)
+        check("PROGRESS speakers 100.0% cached" in p.stdout, "speakers cached on the second prepare")
 
     print("\n[4] transcript")
     p = run(["transcript", str(folder), "--rules", "--minutes", "1"], base)
@@ -283,6 +440,18 @@ def main() -> int:
           "chunked transcript with LOUD markers and rules")
     p2 = run(["transcript", str(folder), "--chunk", "2", "--minutes", "1"], base)
     check("=== CHUNK 2/" in p2.stdout and "CHUNK 1/" not in p2.stdout, "single chunk printing")
+
+    print("\n[4b] candidate shortlist")
+    p = run(["candidates", str(folder), "--k", "8", "--rules"], base)
+    cj = json.loads((folder / "candidates.json").read_text(encoding="utf-8"))
+    cl = cj.get("candidates") or []
+    check(1 <= len(cl) <= 8 and [c["id"] for c in cl] == list(range(1, len(cl) + 1)),
+          f"candidates.json has {len(cl)} numbered candidates (k=8)")
+    check(all(20 - 0.01 <= c["duration"] <= 60 + 0.01 and c["sentences"] for c in cl), "candidates within 20-60 s")
+    check("#1  [" in p.stdout and "CONTEXT before:" in p.stdout and "SELECTION RULES" in p.stdout,
+          "candidates print ids, context and rules")
+    check(cj.get("topic_method") in ("tfidf", "minilm") and (folder / "topics.json").exists(),
+          f"topic shifts computed ({cj.get('topic_method')})")
 
     moments = [
         {"start": 62.4, "end": 95.0, "title": "We made a million", "score": 9, "reason": "loud + money story",
@@ -363,7 +532,6 @@ def main() -> int:
     p = run(["select", str(folder), "--ai", "heuristic", "--clips", "3", "--campaign", "acme"], base)
     hm = json.loads((folder / "moments.json").read_text())
     check(len(hm) >= 2, f"heuristic picked {len(hm)} moments")
-    text_all = " ".join(w["word"] for w in words)
     check(not any("sponsor" in (m["captions"][0].lower() + m["title"].lower()) for m in hm), "heuristic skipped banned word / ad read")
     p = run(["render", str(folder), "--reframe", "blur", "--force", "--campaign", "acme"], base)
     check("DONE:" in p.stdout, "render from heuristic moments")
@@ -461,6 +629,7 @@ def main() -> int:
 
     print("\n[15] tighter clips (filler + pause cuts) and multi-segment clips")
     import re as _re
+
     from clipper.render import snap_keeps
     from clipper.tighten import kept_seconds, plan_keeps
     tr = fake_transcript()
@@ -722,6 +891,7 @@ def main() -> int:
 
     print("\n[20] zoom punch-ins (+ headline) in blur and split mode, on tightened and joined clips")
     import numpy as _np
+
     from clipper.config import load_config as _load_config
     from clipper.punch import LENGTH, punches_for
     from clipper.render import build_filter
@@ -779,7 +949,47 @@ def main() -> int:
     check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
           "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
 
-    print("\n[21] audio-first download (fake yt-dlp cuts the local test video; no network)")
+    print("\n[20b] speaker-aware face framing (the test pattern has no faces or voices)")
+    # The detector path runs for real (model download, sampling over tightened + joined clips)
+    # even in lite mode, and must fall back to blur cleanly on a video without faces.
+    yaml_path.write_text(yaml_before + "face:\n  detector: auto\n", encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "face", "--campaign", "acme"], base)
+    yaml_path.write_text(yaml_before, encoding="utf-8")
+    fc = check_outputs(folder, 2, "speaker-aware face")
+    check(all(c["reframe"] == "blur" and "0% of frames" in c["reframe_note"] for c in fc),
+          f"no faces -> blur fallback ({[c['reframe_note'] for c in fc]})")
+    check("Face framing failed" not in p.stdout, "speaker-aware path ran without errors")
+    # The camera path and the two-shot overlay can't come from the test pattern, so feed a
+    # plan with a pan, a cut and a two-shot span straight into the face filtergraph.
+    from clipper import faces as _faces
+    pieces = [(0.0, 1.0, 200.0, 200.0), (1.0, 2.0, 200.0, 400.0), (2.0, 2.0005, 400.0, 400.0),
+              (2.0005, 6.0, 1200.0, 1200.0)]
+    expr = _faces.crop_x_expr(pieces)
+    for size, aspect in (((1080, 1920), "9:16"), ((1080, 1350), "4:5")):
+        ow, oh = size
+        span = [{"start": 3.0, "end": 5.0, "tracks": [0, 1],
+                 "boxes": [_faces.panel_box([[300, 300, 160, 160]], 1920, 1080, ow / (oh / 2)),
+                           _faces.panel_box([[1400, 300, 160, 160]], 1920, 1080, ow / (oh / 2))]}]
+        outs = {}
+        for label, two in (("two", span), ("single", None)):
+            fg = build_filter("face", 1920, 1080, cfg_auto, 1.0, expr, None, 30, out_w=ow, out_h=oh,
+                              punches=[1.2], two_shot=two)
+            outs[label] = base / f"speaker face {aspect.replace(':', 'x')} {label}.mp4"
+            subprocess.run([FF, "-v", "error", "-y", "-ss", "10", "-i", str(vid), "-t", "6", "-filter_complex", fg,
+                            "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", str(outs[label])], check=False)
+        fv = [s_ for s_ in probe(outs["two"])["streams"] if s_["codec_type"] == "video"] if outs["two"].exists() else []
+        check(bool(fv) and fv[0]["width"] == ow and fv[0]["height"] == oh and abs(float(fv[0]["duration"]) - 6.0) < 0.1,
+              f"{aspect}: speaker-aware filtergraph (pan, cut, two-shot) renders 6.0 s at {ow}x{oh}")
+        if fv:
+            d_in = float(_np.abs(gray(outs["two"], 4.0) - gray(outs["single"], 4.0)).mean())
+            d_out = float(_np.abs(gray(outs["two"], 0.5) - gray(outs["single"], 0.5)).mean())
+            check(d_in > 5 * max(d_out, 0.5), f"{aspect}: two faces stacked only inside the span "
+                                              f"(diff {d_in:.1f} inside vs {d_out:.1f} outside)")
+            frame(outs["two"], 4.0, shots / f"two_shot_{aspect.replace(':', 'x')}.png")
+
+    review_step(base, folder, yaml_path, yaml_before)
+
+    print("\n[22] audio-first download (fake yt-dlp cuts the local test video; no network)")
     lmeta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     check(lmeta.get("video") == str(vid.resolve()) and lmeta.get("video_mode") != "deferred"
           and not (folder / "sections").exists(), "local files are still used in place (no sections)")

@@ -80,7 +80,8 @@ explaining each step in plain language, then come back here.
    For a batch `.txt`, run `CLI prepare "links.txt"` without `--out`; it prints one
    `OUTPUT_FOLDER:` line per video and `BATCH_READY: [...]` at the end.
 3. While it runs, check progress with `CLI status "<folder>"` about once a minute and tell
-   the user the stage and percentage (download -> transcribe -> done). Don't spam.
+   the user the stage and percentage (download -> transcribe -> speakers -> signals -> done).
+   Don't spam.
 4. It's finished when the output shows `READY: <folder>`. If it shows `ERROR:`, explain the
    message in plain words and the fix it suggests (usually updating yt-dlp, installing deno
    for YouTube, or a smaller model when out of memory).
@@ -100,10 +101,29 @@ away, suggest `download: full` in `./clipper.yaml` before preparing.
    count, clip length limits, campaign brief and banned words), the selection rules, and
    chunk 1..N of `[mm:ss] text` lines. Marks: `🔊 LOUD` loudness peak, `😂 LAUGH` laughter,
    `👏 APPLAUSE` applause or cheering, `⚡ FAST` unusually fast talking, `↑ PITCH` a raised
-   voice, `✂ CUT` a camera/scene cut. They are clues, not verdicts: the words still decide.
+   voice, `✂ CUT` a camera/scene cut, `⇄ BACK-AND-FORTH` rapid speaker changes. They are
+   clues, not verdicts: the words still decide. When the voices could be told apart, a line
+   starts with `S1:` / `S2:` whenever the speaker changes (labels come from the voice and can
+   be wrong now and then; S1 is whoever speaks first). Use them to keep a question and its
+   answer together, and to spot arguments and exchanges.
    If the output is too long to read at once, print chunks one by one with `--chunk 1`,
    `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
+
+   **Videos over ~30 minutes:** don't read the whole transcript first. Run
+   `CLI candidates "<folder>" --rules [--k 30] [--campaign ..]` instead. It prints the ~30
+   strongest clip windows (`#id [start - end] duration score signals`), each as timed
+   sentences with `CONTEXT before:` / `CONTEXT after:` lines that are **not** part of the
+   clip, and saves them to `<folder>/candidates.json`. Judge those candidates with the rules
+   below: the score is only a clue from loudness, signals and keywords. Use the context to
+   check that a clip stands alone, move its start/end to a better sentence inside the window
+   or its context, and read any stretch of the full transcript you need for context
+   (`CLI transcript "<folder>" --chunk N`). Short videos: keep reading the full transcript.
 2. Choose the best N moments following these rules:
+
+If the transcript header has a `# THIS USER'S TASTE` block, it was learned from this user's
+own approvals, rejections and trims in the review editor: weigh it when picking (it never
+overrides the rules below or a campaign brief). Mention `CLI profile --show` / `--reset` only
+if the user asks what Clipsmith learned about them.
 
 ### Selection rules
 - **Strong hook in the first 2 seconds:** start AT the most interesting line or the
@@ -196,6 +216,11 @@ in its first 3 s, or not 2-6 s long; no sentence end followed by a pause near th
 Every clip also gets `clips/<name>.srt` (same timing as the burned captions, cuts included)
 for the platforms' own caption upload. Changing `--aspect` or `--no-burn` re-renders the
 clips; the cache knows about both.
+In face mode the log shows who was framed, e.g. `face tracked in 96% of frames, 2 faces framed,
+3 speaker switches, two-shot 12s`: the camera follows whoever is talking and stacks both
+faces during rapid back-and-forth (`face.two_speaker: off` turns that off). If the user
+says the camera follows the wrong person, check `speakers:` (see the README) or suggest
+`face: {detector: haar}` for the simple biggest-face framing.
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.
@@ -216,6 +241,19 @@ Keep it short:
   posting. `post_queue.csv` has a suggested schedule for a scheduler like Postiz or Buffer."
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
   to several accounts.
+- one line: "To fix a clip yourself (move start/end, approve/reject, edit captions) and
+  re-render it, ask me to open the review editor."
+
+### Review editor (when the user wants to tweak clips)
+When the user asks to adjust, trim, approve/reject or re-caption clips themselves, start
+`CLI review "<folder>"` **in the background** (it is a small server that keeps running), wait
+for the `REVIEW_URL:` line in its output and give the user that link (it opens the browser by
+itself; add `--no-open` if they only want the link). It only listens on 127.0.0.1. Their edits
+land in `moments.json` (old version: `moments.prev.json`) and `edits.jsonl`, and the page's
+*Re-render changed clips* button re-renders with the same settings as the last render. Stop
+the background process when they say they're done. A moment with `"keep_times": true` (set by
+the editor) is rendered with exactly the times written, without snapping; remove that key if
+you change its times by hand and want them snapped again.
 
 ## Analytics (which clips performed)
 Only when the user has exported analytics and asks what performed. They export the file
