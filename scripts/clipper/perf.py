@@ -23,9 +23,10 @@ LITE_PRESET = {
     "whisper_threads": "lite",     # physical cores minus one (keeps the PC usable)
     "low_priority": True,          # Whisper and ffmpeg run below normal priority
     "max_height": 720,             # smaller download, cheaper decoding
-    "face": {"sample_every": 1.0},
+    "face": {"sample_every": 1.0, "detector": "haar"},  # the old cheap path: biggest face, cuts
     "video": {"encoder": "auto", "preset": "superfast"},
     "signals": {"audio_events": False, "motion": False},  # keep only the cheap signals
+    "zoom_punch": "off",           # no animated zoom (an extra scaling step per frame)
 }
 
 WEAK_THREADS = 4

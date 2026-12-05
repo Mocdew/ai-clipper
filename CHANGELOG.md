@@ -14,6 +14,90 @@ All notable changes to this project are documented here. Versions follow
   `prepare` also gives the names to Whisper as a hint (hotwords on faster-whisper, every
   window on mlx-whisper), and the transcript cache checks it. The `transcript` header shows
   `# SPELL EXACTLY:` and `/ai-clipper:campaign` asks for the names.
+- Speaker-aware face framing: face mode finds faces with OpenCV's YuNet model (FaceDetectorYN,
+  MIT, 0.2 MB, downloaded once with a checksum), links them into tracks across frames, and
+  frames whoever is talking: mouth movement is matched with the word timings and, with
+  diarization, each speaker label is mapped to the face whose mouth moves while they talk.
+  The choice is held for `min_shot_seconds`; the camera follows with a smoothed path (dead
+  zone, `face.max_pan_speed`) and cuts instead of panning when the speaker changes to
+  someone far away. Rapid back-and-forth between two people stacks both faces top/bottom
+  (`face.two_speaker: auto|off`, tall formats only). Works on joined, tightened and cold-open
+  clips (faces are mapped onto the clip timeline). Falls back to the Haar path with a one-line
+  log when the model can't be used; lite mode keeps the Haar path (`face.detector: haar`).
+  The detector, its version and the clip's speaker labels are part of the render fingerprint.
+- Speaker diarization: `prepare` writes `speakers.json` (who speaks when) using a WeSpeaker
+  ResNet34 voice model (ONNX, Apache-2.0, 27 MB, downloaded once with a checksum; runs on
+  ONNX Runtime, which is already installed) and numpy clustering that estimates the number
+  of speakers. No torch, no Hugging Face token. The transcript shows `S2: ...` when the
+  speaker changes, `signals.json` gets a `turn_rate` series (speaker changes per minute), and
+  rapid exchanges are marked `⇄ BACK-AND-FORTH` and score in the heuristic. New settings
+  `diarization: auto|on|off` (auto skips lite mode) and `speakers:` (known count).
+  `transcript.json` is never changed: speaker labels are merged in when it's read.
+- New `candidates` command for long videos: a shortlist of ~30 strong, distinct clip windows
+  (`--k`), each printed with its score, the signals that fired, and 15 s of context before
+  and 10 s after (`--context`, `--after`); saved to `candidates.json`. Near-duplicates are
+  removed (non-maximum suppression) and no more than 30% of the list comes from any tenth of
+  the video. Windows that change topic halfway are penalised, using a small local sentence
+  embedding model (all-MiniLM-L6-v2, 23 MB, downloaded once with a checksum) or word overlap
+  in lite mode; cached in `topics.json`. New `candidates.topic_model` setting. The heuristic
+  picker now picks from this list, and the skill judges it instead of the full transcript for
+  videos over ~30 minutes. `bench --ai candidates` measures the list's recall.
+- Learning from review edits: each save in the review editor also records the clip's
+  features (length, parts, cold open / loop, words per second, first line, hook question /
+  number, judge rubric when present, signal-map averages); `edits.jsonl` is now format v2.
+  The edits are aggregated across runs into `<data folder>/profile/preferences.json`
+  (typical start/end adjustment, approved length, reject reasons per niche, 10-20 short
+  examples). `snap_moments` applies the typical adjustment as a prior (capped at ±1.5 s, not
+  to hand-set times), and `transcript` and the LLM prompt get a "This user's taste" section.
+  New `profile [--show|--reset]` command and `taste:` settings. Everything stays local; the
+  benchmark ignores the profile.
+- Review editor: `clipper_cli.py review <folder> [--port 0] [--no-open]` serves `review.html`
+  from a local server (127.0.0.1 only, secret token in the link) and turns it into an editor:
+  nudge start/end (±0.5 s / ±2 s, or click a transcript word), snap to sentence, adjust or
+  remove the parts of a joined clip, adjust or remove a cold open, toggle a loop ending,
+  preview on the source video, approve/reject with a reason, edit title, headline and post
+  captions, then *Re-render changed clips* (unchanged
+  clips come from the render cache). Edits go to `moments.json` (previous version kept as
+  `moments.prev.json`) and an append-only `edits.jsonl`. Rejected clips are left out of
+  `post_queue.csv`. Renders save their command-line settings in `render_args.json` so
+  re-renders match. New `review:` settings. Opening `review.html` directly stays read-only.
+- Tests: `python3 tests/run_tests.py` runs every `tests/test_*.py` (pytest when installed,
+  else each file as a script; `--coverage` prints coverage of `scripts/clipper`). CI uses it,
+  so new test files run automatically. New unit tests for select.py, captions.py, render.py,
+  outputs.py and util.py. The pytest-only test files (caption presets, caption keywords,
+  batch, post queue CSV, regressions) are unittest now and run without pytest. Dev-only tools
+  are in `scripts/requirements-dev.txt`. Lint now uses ruff's default rules plus import
+  order and bugbear (`ruff.toml`).
+- Auto zoom punch-ins: a quick, smooth zoom-in (1.0 to 1.12x in 0.25 s, held, eased back)
+  on loudness / raised-voice peaks and laughter / applause / cheering from `signals.json`,
+  and on strong words, `!` and CAPS in the transcript, mapped onto the clip's timeline after
+  filler cuts and joined segments. At most one per 4 s and none in the first second. Part of
+  the same ffmpeg filtergraph (zoompan) in face, blur and split mode (split zooms only the
+  facecam). New `zoom_punch: auto|off` setting and `--zoom-punch`; off in lite mode. The
+  punch-in times are part of the render fingerprint and listed in `clips.json`.
+- Hook headline overlay: an optional headline at the top of each clip for its first seconds
+  (white text on a coloured box, at most 2 lines, fades out), from the moment's new
+  `"headline"` field or its title. Burned in from the same .ass file as the captions (no
+  extra ffmpeg pass), with the same size/position variation. New `headline:` settings (off
+  by default) and `--headline on|off`; shown in `review.html` and `clips.json`.
+- Cold open (`cold_open: auto`, off by default): a moment can add `"cold_open": [start, end]`,
+  a 2-6 s line from inside the clip that plays first, then a hard cut to the clip's start
+  (the line is heard twice). Snapped to word boundaries; ignored with a warning when it is
+  outside the clip, in its first 3 s, or can't be 2-6 s. Rendered as one more joined part;
+  captions show the line twice, with a new caption line after the cut.
+- Loop endings (`loop_endings: auto`, off by default): a moment with `"loop": true` ends at the
+  best sentence end within 3 s that is followed by a pause (preferring a question, a colon or
+  "...said"), with 0.1 s padding before the first word and a 0.15 s faded-out tail after the
+  last, so the clip replays seamlessly.
+- The selection rules (`transcript --rules`, the LLM prompt) describe these fields only when
+  the setting is on.
+- Export formats: every clip gets `clips/<name>.srt` (built from the same remapped words as the
+  burned captions, so it stays in sync on tightened and joined clips; 1-2 lines, max 42
+  characters). New `aspect: "9:16" | "4:5" | "1:1"` setting and `--aspect` flag (1080x1920,
+  1080x1350, 1080x1080): face crop, blur, split, zoom and caption layout adapt, and the size is
+  part of the render cache key. New `captions.burn` setting and `--no-burn` flag render without
+  burned-in captions (the .srt is still written). `clips.json` and `review.html` show the size
+  and the .srt path.
 - Analytics import: `analytics import <export>` reads the CSV/XLSX/JSON you export from YouTube
   Studio, TikTok Studio or Meta Business Suite (no logins, scraping or APIs), detects the
   platform from the headers, matches rows to clips by caption/title and date, and stores

@@ -1,0 +1,5 @@
+# For contributors only (tests and lint); Clipsmith itself never needs these.
+# Install into the Clipsmith venv: <venv python> -m pip install -r scripts/requirements-dev.txt
+pytest>=8
+coverage>=7.4
+ruff==0.17.6

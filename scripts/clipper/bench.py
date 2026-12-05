@@ -239,9 +239,10 @@ def find_moments_file(moments_dir: Path, name: str) -> Path | None:
 
 def select_case(folder: Path, cfg: dict, mode: str, k: int, moments_file: Path | None = None) -> tuple[list[dict], list[str]]:
     """Run selection (or read moments_file) and snap the picks exactly like `render` does."""
-    from .select import heuristic_pick, llm_pick, load_moments, snap_moments
+    from .diarize import load_transcript
+    from .select import _title, generate_candidates, heuristic_pick, llm_pick, load_moments, load_topics, snap_moments
     from .transcribe import all_words
-    trans = read_json(folder / "transcript.json")
+    trans = load_transcript(folder)
     loud = read_json(folder / "loudness.json", {"peaks": []})
     meta = read_json(folder / "meta.json", {})
     if not trans:
@@ -249,8 +250,13 @@ def select_case(folder: Path, cfg: dict, mode: str, k: int, moments_file: Path |
     signals = read_json(folder / "signals.json")
     if mode == "file":
         raw = load_moments(moments_file)
+    elif mode == "candidates":
+        # The shortlist itself, unsnapped and overlapping: its recall is the ceiling for judging.
+        cands = generate_candidates(trans, loud, signals, cfg, k=k, topics=load_topics(folder, trans, cfg))
+        return [{"start": round(c["start"], 2), "end": round(c["end"], 2), "score": c["score"],
+                 "title": _title(c["text"])} for c in cands], []
     elif mode == "heuristic":
-        raw = heuristic_pick(trans, loud, cfg, k, signals)
+        raw = heuristic_pick(trans, loud, cfg, k, signals, load_topics(folder, trans, cfg))
     else:
         # Same over-ask as `run`; no silent heuristic fallback, so the score is the LLM's own.
         try:

@@ -64,7 +64,9 @@ def schedule_times(n: int, cfg: dict) -> list[str]:
 
 def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnings: list[str]) -> dict:
     platforms = (cfg.get("schedule") or {}).get("platforms") or ["tiktok", "instagram", "youtube"]
-    times = schedule_times(len(clips), cfg)
+    # Clips rejected in the review page stay in clips.json but get no posts or post time.
+    posting = [c for c in clips if c.get("approved") is not False]
+    times = dict(zip(map(id, posting), schedule_times(len(posting), cfg)))
     rows = []
     for i, c in enumerate(clips):
         rng = random.Random(f"{c['file']}-tags")
@@ -74,9 +76,11 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
             tag_text, required = tags_for(i, platform, cfg, rng)
             post = {"platform": platform, "caption": cap, "tags": tag_text}
             c["posts"].append(post)
+            if id(c) not in times:
+                continue
             rows.append({"file": c["file"], "title": c["title"], "caption": cap,
                          "mentions_hashtags": tag_text, "platform": platform,
-                         "suggested_post_time": times[i]})
+                         "suggested_post_time": times[id(c)]})
         c["required_tags"] = required if platforms else []
     with open(folder / "post_queue.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=["file", "title", "caption", "mentions_hashtags", "platform",
@@ -85,7 +89,7 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
         w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in rows)
 
     lines = [f"Clipsmith captions - {meta.get('title', '')}", "=" * 60, ""]
-    for c in clips:
+    for c in posting:
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
         lines += [f"{c['file']}  |  {c['title']}  |  score {c['score']}  |  {when}", ""]
         for p in c["posts"]:
@@ -165,10 +169,11 @@ D.clips.forEach((c, i) => {
     ['brief', 'Follows the campaign brief', banned.length ? 'banned words: ' + banned.join(', ') : ''],
   ];
   el.innerHTML = `
-   <div><video controls preload="metadata" src="${esc(c.file)}"></video></div>
+   <div><video controls preload="metadata" src="${esc(c.file)}" style="aspect-ratio:${Number(c.width)||1080}/${Number(c.height)||1920}"></video></div>
    <div>
      <h2>${i+1}. ${esc(c.title)}</h2>
-     <div class="meta"><span class="score">${esc(c.score)}/10</span>${fmt(c.start)}–${fmt(c.end)} · ${Math.round(c.duration)}s${c.segments? ' · '+c.segments.length+' parts joined ('+c.segments.map(p=>fmt(p[0])+'–'+fmt(p[1])).join(', ')+')':''}${c.tightened_seconds>=0.05? ' · tightened −'+Number(c.tightened_seconds).toFixed(1)+' s':''} · ${esc(c.reframe)}${c.reframe_note? ' ('+esc(c.reframe_note)+')':''} · <code>${esc(c.file)}</code></div>
+     <div class="meta"><span class="score">${esc(c.score)}/10</span>${fmt(c.start)}–${fmt(c.end)} · ${Math.round(c.duration)}s${c.segments? ' · '+c.segments.length+' parts joined ('+c.segments.map(p=>fmt(p[0])+'–'+fmt(p[1])).join(', ')+')':''}${c.tightened_seconds>=0.05? ' · tightened −'+Number(c.tightened_seconds).toFixed(1)+' s':''} · ${esc(c.reframe)}${c.reframe_note? ' ('+esc(c.reframe_note)+')':''} · <code>${esc(c.file)}</code>${c.srt? ' · <code>'+esc(c.srt)+'</code>':''}</div>
+     ${c.headline? `<div class="meta">Headline: <b>${esc(c.headline)}</b></div>`:''}
      <div class="reason">${esc(c.reason)}</div>
      ${(c.posts||[]).map((p,j)=>`<div class="cap"><div class="t"><div class="p">${esc(p.platform)}</div>${esc(p.caption)}\n${esc(p.tags)}</div><button data-c="${i}" data-p="${j}">Copy</button></div>`).join('')}
      <div class="check">${checks.map(([k,label,auto])=>{const id=`c${i}-${k}`; const on = state[id] ?? (k==='tags' && reqOk); return `<label><input type="checkbox" id="${id}" ${on?'checked':''}> ${esc(label)} ${auto?`<span class="auto ${auto.includes('MISSING')||auto.includes('banned')?'bad':''}">${esc(auto)}</span>`:''}</label>`}).join('')}</div>

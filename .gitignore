@@ -22,3 +22,7 @@ venv/
 Thumbs.db
 .idea/
 .vscode/
+
+# Test coverage data (tests/run_tests.py --coverage)
+.coverage
+.coverage.*

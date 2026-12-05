@@ -115,6 +115,7 @@ class _Progress:
 def _transcribe_mlx(samples, model_name: str, lang, offset: float,
                     prompt: str | None = None) -> tuple[list[dict], str]:
     import sys
+
     import mlx_whisper
     # The package re-exports the transcribe() function under the submodule's name, so
     # fetch the module itself to swap its progress bar.

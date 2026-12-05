@@ -25,8 +25,8 @@ jobs:
           EOF
       - name: Python compiles
         run: python3 -m compileall -q scripts tests
-      - name: Lint
-        run: pip install ruff && ruff check scripts tests --select E9,F63,F7,F82
+      - name: Lint (rules in ruff.toml)
+        run: pip install "ruff==0.17.6" && ruff check scripts tests
 
   e2e:
     needs: lint
@@ -51,15 +51,20 @@ jobs:
         run: choco install ffmpeg-full -y
       - name: Set up environment
         run: python3 scripts/setup_env.py
-      - name: Unit and end-to-end tests (inside Clipsmith's venv)
+      - name: Find the venv python and install test tools
         shell: bash
         run: |
           VPY=$(python3 -c "import sys; sys.path.insert(0, 'scripts'); import setup_env; print(setup_env.venv_python())")
           echo "venv python: $VPY"
-          "$VPY" tests/test_caches.py
-          "$VPY" tests/test_bench.py
-          "$VPY" tests/test_signals.py
-          "$VPY" tests/test_tighten.py
-          "$VPY" tests/test_glossary.py
-          "$VPY" tests/test_analytics.py
-          "$VPY" tests/e2e_test.py --lite
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+          "$VPY" -m pip install -r scripts/requirements-dev.txt
+      - name: Unit tests (every tests/test_*.py, with coverage)
+        shell: bash
+        run: '"$VPY" tests/run_tests.py --coverage'
+      - name: Coverage summary
+        if: runner.os == 'Linux'
+        shell: bash
+        run: '"$VPY" -m coverage report --format=markdown --skip-empty >> "$GITHUB_STEP_SUMMARY"'
+      - name: End-to-end test (inside Clipsmith's venv)
+        shell: bash
+        run: '"$VPY" tests/e2e_test.py --lite'
