@@ -240,7 +240,8 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     if getattr(a, "dry_run", False):
         for m in clean:
             when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (m.get("segments") or [[m["start"], m["end"]]]))
-            extra = f", cold open {fmt_time(m['cold_open'][0])}" if m.get("cold_open") else ""
+            extra = (f", cold open {fmt_time(m['cold_open'][0])}" if m.get("cold_open") else "") \
+                + (", loops" if m.get("loop") else "")
             print(f"{when} ({m['duration']:.0f}s{extra}) {m['score']} {m['title']}")
         return {"clips": clean}
     if getattr(a, "force", False):
@@ -260,6 +261,7 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
         tight = f", tightened -{c['tightened_seconds']:.1f}s" if c.get("tightened_seconds", 0) >= 0.05 else ""
         tight += f", cold open +{c['cold_open_seconds']:.1f}s" if c.get("cold_open_seconds") else ""
+        tight += ", loops" if c.get("loop") else ""
         print(f"  {i:02d}. [{c['score']}] {c['title']}  ({when}, {c['duration']:.0f}s{tight}, {c['reframe']}) - {c['reason']}")
     print(f"Review: {f / 'review.html'}")
     print(f"Queue:  {f / 'post_queue.csv'}")

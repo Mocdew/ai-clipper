@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for cold opens. No ffmpeg needed.
+"""Unit tests for cold opens and loop endings. No ffmpeg needed.
 
     python3 tests/test_cold_open.py          (or: python3 -m pytest tests/test_cold_open.py)
 """
@@ -16,7 +16,7 @@ from clipper.bench import synthetic_transcript  # noqa: E402
 from clipper.captions import group_lines  # noqa: E402
 
 WORDS = [w for s in synthetic_transcript()["segments"] for w in s["words"]]
-ON = {"min_seconds": 20, "max_seconds": 60, "cold_open": "auto"}
+ON = {"min_seconds": 20, "max_seconds": 60, "cold_open": "auto", "loop_endings": "auto"}
 OFF = {"min_seconds": 20, "max_seconds": 60}
 
 
@@ -31,6 +31,11 @@ def sentences(spec, t0=0.0):
     return out
 
 
+# A long sentence to put after test words, so the transcript's last word (always a clean end:
+# nothing follows it) is out of loop_end's reach.
+TRAIL = ("and then a very long sentence follows here that never seems to stop at all.", 0.5)
+
+
 def snap(moments, cfg=ON, words=WORDS):
     return select.snap_moments(moments, words, cfg)
 
@@ -41,20 +46,24 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(select.feature_mode({"cold_open": v}, "cold_open"), "off", v)
         for v in (True, "auto", "on", " Auto "):
             self.assertEqual(select.feature_mode({"cold_open": v}, "cold_open"), "auto", v)
-        self.assertEqual(select.feature_mode({}, "cold_open"), "off")
+        self.assertEqual(select.feature_mode({}, "loop_endings"), "off")
 
     def test_rules_only_when_on(self):
         off = select.selection_rules(OFF)
         self.assertNotIn("cold_open", off)
+        self.assertNotIn('"loop"', off)
         on = select.selection_rules(ON)
         self.assertIn('"cold_open": [start, end]', on)
+        self.assertIn('"loop": true', on)
         self.assertTrue(on.startswith(off))
 
     def test_parse_llm_json_keeps_fields(self):
-        got = select.parse_llm_json('[{"start": 10, "end": 40, "title": "t", "cold_open": [30, 26]},'
-                                    ' {"start": 50, "end": 80, "title": "u", "cold_open": "later"}]')
+        got = select.parse_llm_json('[{"start": 10, "end": 40, "title": "t", "cold_open": [30, 26], "loop": true},'
+                                    ' {"start": 50, "end": 80, "title": "u", "loop": "no", "cold_open": "later"}]')
         self.assertEqual(got[0]["cold_open"], [26.0, 30.0])
+        self.assertTrue(got[0]["loop"])
         self.assertNotIn("cold_open", got[1])
+        self.assertNotIn("loop", got[1])
 
 
 class ColdOpenSnapTest(unittest.TestCase):
@@ -173,6 +182,71 @@ class ColdOpenRenderPlanTest(unittest.TestCase):
         ws = [{"word": "end", "start": 0.0, "end": 0.3}, {"word": "start", "start": 0.35, "end": 0.6,
                                                          "line_break": True}, {"word": "more", "start": 0.65, "end": 0.9}]
         self.assertEqual([[w["word"] for w in ln] for ln in group_lines(ws, 3, 0.6)], [["end"], ["start", "more"]])
+
+
+class LoopEndTest(unittest.TestCase):
+    def test_picks_a_sentence_end_before_a_pause(self):
+        ws = sentences([("One two three four.", 0.4), ("Five six seven eight", 0.1), ("nine ten.", 0.05),
+                        ("Eleven twelve.", 0.6), ("Thirteen fourteen.", 0.1), ("Fifteen", 0.1), TRAIL])
+        ei = next(i for i, w in enumerate(ws) if w["word"] == "ten.")
+        j = select.loop_end(ws, 0, ei, 0.0, 100.0)
+        self.assertEqual(ws[j]["word"], "twelve.", "'ten.' has no pause after it; 'twelve.' does")
+
+    def test_prefers_an_ending_that_leads_back_in(self):
+        ws = sentences([("Start here now.", 0.5), ("That was wild.", 0.5), ("And you know what he said?", 0.5),
+                        ("Nothing.", 0.5)])
+        ei = next(i for i, w in enumerate(ws) if w["word"] == "wild.")
+        j = select.loop_end(ws, 0, ei, 0.0, 100.0)
+        self.assertEqual(ws[j]["word"], "said?")
+
+    def test_respects_time_limits_and_returns_none(self):
+        ws = sentences([("A b c d.", 0.05), ("E f g h.", 0.05), ("I j k l.", 0.05), TRAIL])
+        self.assertIsNone(select.loop_end(ws, 0, 7, 0.0, 100.0), "no pause anywhere -> no loop point")
+        ws = sentences([("A b c d.", 0.5), ("E f g h.", 0.5)])
+        self.assertEqual(select.loop_end(ws, 0, 7, 0.0, ws[3]["end"] + 0.01), 3, "hi_t limits the end")
+
+    def test_snap_trims_padding(self):
+        clean, warns = snap([{"start": 10, "end": 41, "title": "a", "loop": True}])
+        m = clean[0]
+        self.assertTrue(m.get("loop"))
+        last = max((w for w in WORDS if w["end"] <= m["end"]), key=lambda w: w["end"])
+        first = min((w for w in WORDS if w["start"] >= m["start"]), key=lambda w: w["start"])
+        self.assertAlmostEqual(m["end"] - last["end"], select.LOOP_TAIL, places=2)
+        self.assertAlmostEqual(first["start"] - m["start"], select.LOOP_PAD_BEFORE, places=2)
+        self.assertTrue(last["word"].endswith((".", "?", "!")))
+        self.assertEqual(warns, [])
+
+    def test_no_clean_point_keeps_normal_ending(self):
+        ws = sentences([(f"w{i} a b c.", 0.05) for i in range(30)])
+        clean, warns = snap([{"start": 0, "end": 25, "title": "a", "loop": True}], words=ws)
+        self.assertNotIn("loop", clean[0])
+        self.assertTrue(any("no clean loop point" in w for w in warns))
+
+    def test_stays_within_max_seconds(self):
+        cfg = {**ON, "min_seconds": 10, "max_seconds": 20}
+        clean, _ = snap([{"start": 10, "end": 30, "title": "a", "loop": True}], cfg=cfg)
+        m = clean[0]
+        self.assertLessEqual(m["end"] - m["start"], 20.0 + 0.01)
+
+    def test_joined_clip_loops_on_its_last_part(self):
+        clean, _ = snap([{"start": 10, "end": 76, "segments": [[10, 22], [62.4, 76]], "title": "j", "loop": True}])
+        m = clean[0]
+        self.assertTrue(m.get("loop"))
+        last = max((w for w in WORDS if w["end"] <= m["segments"][-1][1]), key=lambda w: w["end"])
+        self.assertAlmostEqual(m["segments"][-1][1] - last["end"], select.LOOP_TAIL, places=2)
+        self.assertEqual(m["end"], m["segments"][-1][1])
+
+    def test_off_ignores_with_one_warning(self):
+        clean, warns = snap([{"start": 10, "end": 41, "title": "a", "loop": True}], cfg=OFF)
+        self.assertNotIn("loop", clean[0])
+        self.assertTrue(any("loop_endings is off" in w for w in warns))
+
+    def test_fingerprint_changes_with_loop(self):
+        meta = {"video": "v.mp4", "width": 1920, "height": 1080}
+        keeps = [(10.0, 30.0)]
+        plain = render.render_fingerprint(meta, keeps, {}, 1.0, "ass")
+        self.assertEqual(plain, render.render_fingerprint(meta, keeps, {}, 1.0, "ass", loop=False))
+        self.assertNotEqual(plain, render.render_fingerprint(meta, keeps, {}, 1.0, "ass", loop=True))
 
 
 if __name__ == "__main__":

@@ -10,10 +10,12 @@ import subprocess
 from pathlib import Path
 
 from .captions import write_ass
+from .select import LOOP_TAIL
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
 from .util import ClipperError, _bin, log, need_ffmpeg, run_ffmpeg, slugify
 
 OUT_W, OUT_H = 1080, 1920
+LOOP_FADE_IN = 0.03   # seconds of audio fade-in at the start of a clip with a loop ending
 
 
 def _even(x: float) -> int:
@@ -269,7 +271,8 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
 RENDER_VERSION = 2
 
 
-def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None) -> str:
+def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
+                       loop: bool = False) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
     Captions (words, style, size, position) are covered by the .ass text itself.
@@ -289,6 +292,8 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
+    if loop:  # loop endings fade the sound in/out (left out otherwise: older caches stay valid)
+        key["loop"] = True
     blob = json.dumps(key, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -332,6 +337,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         spans = (m.get("segments") or [[m["start"], m["end"]]]) + ([m["cold_open"]] if m.get("cold_open") else [])
         cut = sum(b - a for a, b in spans) - dur
         co_dur = kept_seconds(groups[0]) if m.get("cold_open") else 0.0
+        loop = bool(m.get("loop"))
         zoom = 1.0 + rng.uniform(0, max(0.0, float(var.get("zoom_max", 1.04)) - 1.0)) if use_var else 1.0
         size = float(cap_cfg.get("font_size", 82))
         pos_y = float(cap_cfg.get("position_y", 0.70))
@@ -349,7 +355,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                     nxt["line_break"] = True
             ass_text = write_ass(work / ass_name, cap_words, 0.0, dur, cap_cfg,
                                  font_size=size, position_y=pos_y).read_text(encoding="utf-8")
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
         if cached:
@@ -375,7 +381,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
             parts = len(groups) - (1 if co_dur else 0)
             how = [mode] + ([note] if note else []) + ([f"{parts} parts joined"] if parts > 1 else []) \
-                + ([f"cold open +{co_dur:.1f}s"] if co_dur else []) \
+                + ([f"cold open +{co_dur:.1f}s"] if co_dur else []) + (["loop ending"] if loop else []) \
                 + ([f"tightened -{cut:.1f}s"] if cut >= 0.05 else [])
             log(f"[{i}/{len(moments)}] Rendering {out.name} ({dur:.0f}s, {', '.join(how)})")
             if encoder is None:
@@ -394,6 +400,13 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
                                                                    ass_name, fps, src="cv")
                 amap = "[ca]"
+            if loop:
+                # Loop ending: fade the sound in at the start and out over the short tail after
+                # the last word, so the replay from the last frame to the first doesn't click.
+                src_a = "[ca]" if amap == "[ca]" else f"[0:a:0]atrim=end={dur:.6f},asetpts=PTS-STARTPTS,"
+                fg += (f";{src_a}afade=t=in:d={LOOP_FADE_IN},"
+                       f"afade=t=out:st={max(0.0, dur - LOOP_TAIL):.6f}:d={LOOP_TAIL}[la]")
+                amap = "[la]"
 
             def encode(enc: str) -> None:
                 # Run with the work folder as cwd and the .ass name relative: avoids the

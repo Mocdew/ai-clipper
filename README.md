@@ -173,17 +173,22 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
-### Cold opens (optional)
+### Cold opens and loop endings (optional)
 
-Off by default. Turn it on in `clipper.yaml`:
+Two optional tricks, both off by default. Turn them on in `clipper.yaml`:
 
 ```yaml
 cold_open: auto      # start some clips with their best line, then cut back to the beginning
+loop_endings: auto   # let some clips end where they flow back into their first line
 ```
 
 - **Cold open:** when a clip's best line is more than 5 s in but the clip needs its setup,
   Claude can add `"cold_open": [start, end]` (2-6 s). The clip opens with that line, cuts
   back to the start and plays in full, so the line is heard twice (the clip gets 2-6 s longer).
+- **Loop ending:** for a clip marked `"loop": true`, the end moves to a nearby sentence end
+  followed by a pause (preferring endings like a question or "and he said...") and the
+  padding around the clip is trimmed to 0.1 s before / 0.15 s after (faded out), so when the
+  video replays, the last frame cuts cleanly into the first.
 
 ### Finding the facecam box numbers (split mode)
 
@@ -336,7 +341,7 @@ agy plugin validate --strict .     # Antigravity manifest (.antigravity-plugin/p
 python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
-python3 tests/test_cold_open.py    # cold open unit tests
+python3 tests/test_cold_open.py    # cold open + loop ending unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```
 

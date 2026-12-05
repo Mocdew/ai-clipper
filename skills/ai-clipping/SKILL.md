@@ -119,6 +119,10 @@ Add `--force` only to redo everything.
   simply start there (the setup is needed), add `"cold_open": [start, end]` (2-6 s around
   that line, inside the clip). The clip opens with that line, hard-cuts back to the start
   and plays in full, so the line is heard twice. Use it rarely, for a genuinely great line.
+- **Loop ending (only when the rules mention it, i.e. `loop_endings: auto`):** if the last
+  sentence leads naturally back into the first line (a question that the opening answers,
+  "and he said..." before a quote), add `"loop": true`. The end moves (up to 3 s) to the best
+  sentence end followed by a pause, and the padding is trimmed so the replay is seamless.
 - **Fillers and pauses are cut automatically** ("um", "uh", "you know" between pauses, and
   pauses longer than ~0.45 s), so don't skip a great moment because the speaker hesitates.
 - **Captions:** 3 distinct variants per clip, each with a different wording and angle
@@ -146,12 +150,12 @@ start and the last one's end:
    "captions": ["...", "...", "..."]}
 ```
 
-With a cold open (only when that setting is on):
+With a cold open and/or a loop ending (only when those settings are on):
 
 ```json
-  {"start": 1210.0, "end": 1248.5, "cold_open": [1231.2, 1235.0],
+  {"start": 1210.0, "end": 1248.5, "cold_open": [1231.2, 1235.0], "loop": true,
    "title": "She quit on live TV", "score": 9,
-   "reason": "Best line is 21 s in but needs the setup: cold open on it",
+   "reason": "Best line is 21 s in but needs the setup: cold open on it; ending question loops into the opening",
    "captions": ["...", "...", "..."]}
 ```
 
@@ -170,8 +174,9 @@ update moments.json and render again (finished clips are cached).
 
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
 The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`), and
-`cold open +3.8s` for clips with one. A `cold_open` is dropped with a `WARNING:` when
-`cold_open` is off, or when it doesn't fit (outside the clip, in its first 3 s, or not 2-6 s long).
+`cold open +3.8s` / `loops` for clips with those. A `cold_open` or `loop` is dropped with a
+`WARNING:` when its setting is off, or when it doesn't fit (a cold open outside the clip,
+in its first 3 s, or not 2-6 s long; no sentence end followed by a pause near the end).
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.

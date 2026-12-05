@@ -431,7 +431,7 @@ def main() -> int:
               "caption events line up with the remapped word times")
         frame(folder / j["file"], 2.0, shots / "joined.png")
 
-    print("\n[16] cold open")
+    print("\n[16] cold open + loop ending")
     from clipper.render import snap_keeps
     from clipper.tighten import kept_seconds, plan_keeps
     words3 = [w for s_ in json.loads((folder / "transcript.json").read_text(encoding="utf-8"))["segments"]
@@ -440,14 +440,16 @@ def main() -> int:
     mp4.write_text(json.dumps([
         {"start": 10.0, "end": 41.0, "cold_open": [24.0, 28.5], "title": "Cold open", "score": 9,
          "captions": ["a", "b", "c"]},
+        {"start": 128.0, "end": 158.0, "loop": True, "title": "Loop end", "score": 8, "captions": ["d", "e", "f"]},
     ]), encoding="utf-8")
-    yaml_path.write_text(yaml_before + "cold_open: auto\n", encoding="utf-8")
+    yaml_path.write_text(yaml_before + "cold_open: auto\nloop_endings: auto\n", encoding="utf-8")
     p = run(["render", str(folder), "--moments", str(mp4), "--reframe", "blur", "--campaign", "acme"], base)
     yaml_path.write_text(yaml_before, encoding="utf-8")
-    check("cold open +" in p.stdout, "render log mentions the cold open")
-    cl = {c["title"]: c for c in check_outputs(folder, 1, "cold open")}
-    co = cl.get("Cold open")
+    check("cold open +" in p.stdout and "loop ending" in p.stdout, "render log mentions the cold open and loop ending")
+    cl = {c["title"]: c for c in check_outputs(folder, 2, "cold open")}
+    co, lp = cl.get("Cold open"), cl.get("Loop end")
     check(bool(co) and bool(co.get("cold_open")), f"cold open kept in clips.json ({co and co.get('cold_open')})")
+    check(bool(lp) and lp.get("loop") is True, "loop flag kept in clips.json")
     if co and co.get("cold_open"):
         a_, b_ = co["cold_open"]
         groups = [snap_keeps(g, 30) for g in plan_keeps(words3, co, {"tighten": {}})]
@@ -468,6 +470,21 @@ def main() -> int:
         check(any(t < 0.5 for t in hits) and any(t > co_len for t in hits),
               f"the repeated line is captioned twice (at the start and again after {co_len:.1f}s)")
         frame(folder / co["file"], 0.5, shots / "cold_open.png")
+    if lp and lp.get("loop"):
+        last = max((w for w in words3 if w["end"] <= lp["end"]), key=lambda w: w["end"])
+        check(abs(lp["end"] - last["end"] - 0.15) <= 0.02 and _re.search(r"[.!?]$", last["word"]),
+              f"loop clip ends 0.15 s after a sentence end ('{last['word']}' at {last['end']}, end {lp['end']})")
+        got = float(probe(folder / lp["file"])["format"]["duration"])
+        check(abs(got - lp["duration"]) <= 0.15, f"loop clip duration {got:.2f}s matches clips.json {lp['duration']}s")
+
+        def mean_db(path: Path, ss: float, t: float) -> float:
+            r = subprocess.run([FF, "-hide_banner", "-ss", f"{ss:.3f}", "-t", f"{t:.3f}", "-i", str(path),
+                                "-af", "volumedetect", "-vn", "-f", "null", "-"], capture_output=True, text=True)
+            mo = _re.search(r"mean_volume: (-?[\d.]+) dB", r.stderr)
+            return float(mo.group(1)) if mo else 0.0
+
+        mid, tail = mean_db(folder / lp["file"], got / 2, 0.3), mean_db(folder / lp["file"], got - 0.06, 0.06)
+        check(tail < mid - 4, f"loop clip fades out at the end ({tail:.1f} dB vs {mid:.1f} dB mid-clip)")
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")
