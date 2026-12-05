@@ -137,6 +137,14 @@ def check_outputs(folder: Path, n: int, label: str, size: tuple[int, int] = (108
     return json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
 
 
+def qa_passes(folder: Path, label: str) -> None:
+    """Every clip in clips.json went through the self-check and passed it."""
+    clips = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    probs = [f"{c['title']}: {p['problem']}" for c in clips for p in (c.get("qa") or {}).get("problems") or []]
+    check(all("qa" in c for c in clips) and (folder / "qa.json").exists(), f"{label}: every clip self-checked (qa.json)")
+    check(not probs, f"{label}: self-check passes" + (f" ({'; '.join(probs)})" if probs else ""))
+
+
 def frame(video: Path, t: float, out: Path) -> None:
     subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(t), "-i", str(video),
                     "-frames:v", "1", "-vf", "scale=360:640", str(out)], check=True)
@@ -260,6 +268,36 @@ def _review_server_checks(base: Path, folder: Path) -> None:
     p = run(["profile", "--reset"], base)
     check("Deleted your taste profile" in p.stdout and not Path(os.environ["AI_CLIPPER_PROFILE_DIR"]).exists(),
           "profile --reset deletes the profile")
+
+
+def qa_step(base: Path, folder: Path, moments: Path) -> None:
+    print("\n[22] post-render self-check (qa): a 2 s black section is flagged, a normal clip passes")
+    p = run(["render", str(folder), "--moments", str(moments), "--reframe", "blur", "--no-qa"], base)
+    clips = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    check("Self-check" not in p.stdout and not any("qa" in c for c in clips), "--no-qa skips the self-check")
+    bad = folder / clips[0]["file"]
+    tmp = bad.with_name("black tmp.mp4")
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-i", str(bad), "-vf",
+                    "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='between(t,4,6)'",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", str(tmp)], check=True)
+    os.replace(tmp, bad)
+    (base / "campaigns" / "qa.yaml").write_text("name: qa\nrequired_terms: ['Zebra Bank']\n", encoding="utf-8")
+    p = run(["qa", str(folder), "--campaign", "qa"], base, expect_ok=False)
+    data = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    q0 = [x["check"] for x in data[0]["qa"]["problems"]]
+    q1 = [x["check"] for x in data[1]["qa"]["problems"]]
+    check(p.returncode == 1 and "black" in q0 and "Clip 1" in p.stdout and "black screen" in p.stdout,
+          f"black section flagged on clip 1 ({q0})")
+    check("black" not in q1 and "Try:" in p.stdout, f"the normal clip has no black problem ({q1})")
+    check(q1 == ["required_terms"] and "Zebra Bank" in data[1]["qa"]["problems"][0]["problem"],
+          "required campaign term missing from the captions is flagged")
+    html_ = (folder / "review.html").read_text(encoding="utf-8")
+    check('"problems"' in html_ and "Self-check" in html_, "review.html carries the QA results")
+    m = json.loads((folder / "qa.json").read_text(encoding="utf-8"))["clips"][clips[0]["file"]]["result"]["measured"]
+    check(any(3.8 <= a_ <= 4.2 for a_, _ in m["black"]), f"black measured at ~4 s ({m['black']})")
+    p = run(["qa", str(folder)], base, expect_ok=False)
+    data = json.loads((folder / "clips.json").read_text(encoding="utf-8"))["clips"]
+    check(data[1]["qa"]["ok"] and not data[0]["qa"]["ok"], "without the campaign the normal clip passes")
 
 
 def main() -> int:
@@ -558,6 +596,7 @@ def main() -> int:
     p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "blur", "--campaign", "acme"], base)
     check("2 parts joined" in p.stdout and "tightened -" in p.stdout, "render log mentions joined parts + tightening")
     tight = {c["title"]: c for c in check_outputs(folder, 2, "tighten")}
+    qa_passes(folder, "tightened + joined")
     t1, j = tight.get("Tight one"), tight.get("Joined parts")
     check(bool(t1) and bool(j), "both tightened and joined clips rendered")
     if t1 and j:
@@ -657,6 +696,7 @@ def main() -> int:
              "--aspect", "4:5"], base)
     check(p.stdout.count("Rendering ") == 2, "changing the aspect re-rendered the cached clips")
     feed = check_outputs(folder, 2, "4:5", size=(1080, 1350))
+    qa_passes(folder, "4:5")
     check(all(c.get("width") == 1080 and c.get("height") == 1350 and c.get("srt") for c in feed),
           "clips.json has the 4:5 size and the .srt path")
     for c in feed:
@@ -681,6 +721,7 @@ def main() -> int:
     p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "split", "--campaign", "acme",
              "--aspect", "1:1"], base)
     square = check_outputs(folder, 2, "1:1", size=(1080, 1080))
+    qa_passes(folder, "1:1")
     check(all(c["reframe"] == "split" for c in square), "1:1 rendered in split mode")
     frame(folder / square[0]["file"], 3.0, shots / "aspect-1x1.png")
 
@@ -725,6 +766,7 @@ def main() -> int:
     yaml_path.write_text(yaml_before, encoding="utf-8")
     check("cold open +" in p.stdout and "loop ending" in p.stdout, "render log mentions the cold open and loop ending")
     cl = {c["title"]: c for c in check_outputs(folder, 2, "cold open")}
+    qa_passes(folder, "cold open + loop")
     co, lp = cl.get("Cold open"), cl.get("Loop end")
     check(bool(co) and bool(co.get("cold_open")), f"cold open kept in clips.json ({co and co.get('cold_open')})")
     check(bool(lp) and lp.get("loop") is True, "loop flag kept in clips.json")
@@ -853,6 +895,7 @@ def main() -> int:
           "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
 
     review_step(base, folder, yaml_path, yaml_before)
+    qa_step(base, folder, mp3)
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

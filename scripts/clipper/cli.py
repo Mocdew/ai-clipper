@@ -355,6 +355,7 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
             if old.stem not in names:
                 old.unlink()
     rendered = render_clips(meta, clean, words, f, cfg, force=getattr(a, "force", False))
+    qa_lines = _run_qa(f, rendered, cfg, a)
     data = write_outputs(f, meta, rendered, cfg, warns)
     print(f"\nDONE: {len(rendered)} clips in {f / 'clips'}")
     for i, c in enumerate(rendered, 1):
@@ -366,7 +367,43 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
     print(f"Subtitles: an .srt next to each clip in {f / 'clips'}")
     print(f"Review: {f / 'review.html'}")
     print(f"Queue:  {f / 'post_queue.csv'}")
+    if qa_lines:
+        print("\nSelf-check (qa.json):")
+        for line in qa_lines:
+            print("  " + line)
     return data
+
+
+def _run_qa(f: Path, clips: list[dict], cfg: dict, a) -> list[str]:
+    """Post-render self-check unless --no-qa or qa.enabled: false. Never fails the render."""
+    from .qa import qcfg, run_qa, summary_lines
+    if getattr(a, "no_qa", False) or not qcfg(cfg)["enabled"]:
+        return []
+    try:
+        run_qa(f, clips, cfg, force=getattr(a, "force", False))
+    except (ClipperError, OSError) as e:
+        log(f"WARNING: the self-check couldn't run: {e}")
+        return []
+    return summary_lines(clips)
+
+
+def cmd_qa(a) -> int:
+    from .outputs import write_outputs
+    f = _folder(a.folder)
+    log.set_folder(f)
+    cfg = _cfg(a, f)
+    data = read_json(f / "clips.json")
+    if not data or not data.get("clips"):
+        raise ClipperError(f"No clips.json in {f}. Render the clips first.")
+    a.no_qa = False
+    cfg.setdefault("qa", {})["enabled"] = True
+    lines = _run_qa(f, data["clips"], cfg, a)
+    write_outputs(f, read_json(f / "meta.json", {}), data["clips"], cfg, data.get("warnings") or [])
+    for line in lines:
+        print(line)
+    bad = sum(1 for c in data["clips"] if not (c.get("qa") or {}).get("ok", True))
+    print(f"Saved {f / 'qa.json'}")
+    return 1 if bad else 0
 
 
 def cmd_render(a) -> int:
@@ -748,8 +785,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("folder")
     p.add_argument("--moments", help="moments JSON file (default <folder>/moments.json)")
     p.add_argument("--dry-run", action="store_true", help="only show the snapped times")
+    p.add_argument("--no-qa", action="store_true", help="skip the self-check after rendering")
     common(p)
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("qa", help="self-check rendered clips: black/frozen video, silence, loudness, "
+                                  "captions, face crop, campaign words")
+    p.add_argument("folder")
+    p.add_argument("--campaign", help="campaign name (./campaigns/<name>.yaml)")
+    p.add_argument("--force", action="store_true", help="check again even if nothing changed")
+    p.set_defaults(func=cmd_qa)
 
     p = sub.add_parser("run", help="standalone: prepare + select + render in one go")
     p.add_argument("source")
@@ -759,6 +804,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai", help="heuristic, groq, gemini or openai")
     p.add_argument("--selection", choices=["judge", "oneshot"],
                    help="LLM modes: judge (rubric + tie-breaks + critic, default) or oneshot")
+    p.add_argument("--no-qa", action="store_true", help="skip the self-check after rendering")
     common(p)
     p.set_defaults(func=cmd_run)
 

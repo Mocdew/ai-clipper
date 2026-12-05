@@ -243,6 +243,19 @@ Every clip also gets `clips/<name>.srt` (same timing as the burned captions, cut
 for the platforms' own caption upload. Changing `--aspect` or `--no-burn` re-renders the
 clips; the cache knows about both.
 
+### Step 3b: check the finished clips
+Render ends with a **self-check** (`qa.json`; skipped with `--no-qa`): black or frozen
+picture, long silence, loudness, sound/picture length, captions (first one late, more than
+2 lines, out of sync, missing after a cold open), the face cut off by the crop, banned words
+and the campaign's `required_terms`. Problems print under `Self-check (qa.json):` as
+`Clip 3 (...): <problem>. Try: <fix>.` For each one: fix it (move the start/end in
+moments.json, change `--reframe`) and render again, or tell the user why it's fine.
+`CLI qa "<folder>"` re-checks without rendering.
+Then look at the clips yourself: `CLI frames "<folder>" --clip clips/01_x.mp4` (repeat
+`--clip` for each), open each `frames/clip_*.jpg` with the Read tool, and check the framing
+(faces in frame, nothing important cropped), the captions (readable, not covering faces)
+and the headline. Fix and re-render what looks wrong before reporting.
+
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.
 If the user doesn't know them: run `CLI frame "<folder>" --at <time>`, then open the saved
@@ -255,7 +268,8 @@ it in `./clipper.yaml` under `split:` for next time.
 Keep it short:
 - clip count and the folder path (`clips-output/<name>/clips/`)
 - one line per clip: `01. Title (0:45) - why it's good`
-- any warnings that matter (fallbacks to blur, dropped clips, banned words)
+- any warnings that matter (fallbacks to blur, dropped clips, banned words) and any
+  self-check problems you left unfixed, with the reason
 - if `--no-burn` was used: the captions are in the `.srt` next to each clip, to upload as
   the platform's own captions
 - "Open `review.html` (double-click it) to watch every clip and copy the captions before
