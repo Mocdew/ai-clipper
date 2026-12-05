@@ -316,6 +316,40 @@ def main() -> int:
               "signals: motion + audio events (or a logged skip) in normal mode")
     p = run(["prepare", str(vid), "--out", str(folder), "--model", "tiny"], base)
     check("PROGRESS signals 100.0% cached" in p.stdout, "signals cached on the second prepare")
+    if a.lite:
+        check(not (folder / "speakers.json").exists() and "turn_rate" in sig.get("skipped", {}),
+              "diarization off in lite mode (no speakers.json, no turn_rate)")
+
+    print("\n[3b] speaker diarization forced on (own folder; the test tone is not a real voice)")
+    # Runs the real model path (download, features, ONNX, clustering) even in lite mode. The tone
+    # has no voices to tell apart, so this checks the plumbing and formats, not the accuracy
+    # (tests/test_diarize.py covers the clustering logic).
+    sdir = base / "speakers run"
+    sdir.mkdir()
+    (sdir / "clipper.yaml").write_text((base / "clipper.yaml").read_text(encoding="utf-8")
+                                       if (base / "clipper.yaml").exists() else "", encoding="utf-8")
+    with open(sdir / "clipper.yaml", "a", encoding="utf-8") as fh:
+        fh.write("diarization: on\n")
+    sfold = sdir / "clips-output" / "test-video"
+    sfold.mkdir(parents=True)
+    (sfold / "transcript.json").write_text(json.dumps(fake_transcript()), encoding="utf-8")
+    p = run(["prepare", str(vid), "--out", str(sfold), "--model", "tiny"], sdir)
+    spk = json.loads((sfold / "speakers.json").read_text(encoding="utf-8")) if (sfold / "speakers.json").exists() else None
+    n_words = sum(len(s_["words"]) for s_ in fake_transcript()["segments"])
+    if spk is None:
+        check("Speakers: skipped" in p.stdout, "diarization ran, or logged a one-line skip (no network?)")
+    else:
+        check(spk.get("count", 0) >= 1 and len(spk.get("words", [])) == n_words,
+              f"speakers.json: {spk.get('count')} speaker(s), one label per word")
+        check(all({"start", "end", "speaker"} <= set(t_) for t_ in spk["turns"]), "speakers.json turns have start/end/speaker")
+        ssig = json.loads((sfold / "signals.json").read_text(encoding="utf-8"))
+        check(len(ssig["series"].get("turn_rate", [])) == ssig["seconds"], "signals.json has a turn_rate series")
+        p = run(["transcript", str(sfold), "--minutes", "1"], sdir)
+        check("# Speakers (" in p.stdout and "] S1: " in p.stdout, "transcript labels the speakers")
+        raw = json.loads((sfold / "transcript.json").read_text(encoding="utf-8"))
+        check("speaker" not in raw["segments"][0]["words"][0], "transcript.json itself is unchanged")
+        p = run(["prepare", str(vid), "--out", str(sfold), "--model", "tiny"], sdir)
+        check("PROGRESS speakers 100.0% cached" in p.stdout, "speakers cached on the second prepare")
 
     print("\n[4] transcript")
     p = run(["transcript", str(folder), "--rules", "--minutes", "1"], base)
@@ -831,6 +865,44 @@ def main() -> int:
     fv = [s_ for s_ in probe(out_face)["streams"] if s_["codec_type"] == "video"] if out_face.exists() else []
     check(bool(fv) and fv[0]["width"] == 1080 and fv[0]["height"] == 1920 and abs(float(fv[0]["duration"]) - 4.0) < 0.1,
           "face-mode filtergraph with punch-ins renders 4.0 s at 1080x1920")
+
+    print("\n[20b] speaker-aware face framing (the test pattern has no faces or voices)")
+    # The detector path runs for real (model download, sampling over tightened + joined clips)
+    # even in lite mode, and must fall back to blur cleanly on a video without faces.
+    yaml_path.write_text(yaml_before + "face:\n  detector: auto\n", encoding="utf-8")
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "face", "--campaign", "acme"], base)
+    yaml_path.write_text(yaml_before, encoding="utf-8")
+    fc = check_outputs(folder, 2, "speaker-aware face")
+    check(all(c["reframe"] == "blur" and "0% of frames" in c["reframe_note"] for c in fc),
+          f"no faces -> blur fallback ({[c['reframe_note'] for c in fc]})")
+    check("Face framing failed" not in p.stdout, "speaker-aware path ran without errors")
+    # The camera path and the two-shot overlay can't come from the test pattern, so feed a
+    # plan with a pan, a cut and a two-shot span straight into the face filtergraph.
+    from clipper import faces as _faces
+    pieces = [(0.0, 1.0, 200.0, 200.0), (1.0, 2.0, 200.0, 400.0), (2.0, 2.0005, 400.0, 400.0),
+              (2.0005, 6.0, 1200.0, 1200.0)]
+    expr = _faces.crop_x_expr(pieces)
+    for size, aspect in (((1080, 1920), "9:16"), ((1080, 1350), "4:5")):
+        ow, oh = size
+        span = [{"start": 3.0, "end": 5.0, "tracks": [0, 1],
+                 "boxes": [_faces.panel_box([[300, 300, 160, 160]], 1920, 1080, ow / (oh / 2)),
+                           _faces.panel_box([[1400, 300, 160, 160]], 1920, 1080, ow / (oh / 2))]}]
+        outs = {}
+        for label, two in (("two", span), ("single", None)):
+            fg = build_filter("face", 1920, 1080, cfg_auto, 1.0, expr, None, 30, out_w=ow, out_h=oh,
+                              punches=[1.2], two_shot=two)
+            outs[label] = base / f"speaker face {aspect.replace(':', 'x')} {label}.mp4"
+            subprocess.run([FF, "-v", "error", "-y", "-ss", "10", "-i", str(vid), "-t", "6", "-filter_complex", fg,
+                            "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", str(outs[label])], check=False)
+        fv = [s_ for s_ in probe(outs["two"])["streams"] if s_["codec_type"] == "video"] if outs["two"].exists() else []
+        check(bool(fv) and fv[0]["width"] == ow and fv[0]["height"] == oh and abs(float(fv[0]["duration"]) - 6.0) < 0.1,
+              f"{aspect}: speaker-aware filtergraph (pan, cut, two-shot) renders 6.0 s at {ow}x{oh}")
+        if fv:
+            d_in = float(_np.abs(gray(outs["two"], 4.0) - gray(outs["single"], 4.0)).mean())
+            d_out = float(_np.abs(gray(outs["two"], 0.5) - gray(outs["single"], 0.5)).mean())
+            check(d_in > 5 * max(d_out, 0.5), f"{aspect}: two faces stacked only inside the span "
+                                              f"(diff {d_in:.1f} inside vs {d_out:.1f} outside)")
+            frame(outs["two"], 4.0, shots / f"two_shot_{aspect.replace(':', 'x')}.png")
 
     review_step(base, folder, yaml_path, yaml_before)
 

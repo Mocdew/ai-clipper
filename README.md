@@ -334,6 +334,23 @@ once into the data folder and checked against a fixed checksum; if it can't be u
 read from the transcript as before. Turn signals on or off one by one under `signals:` in
 `clipper.yaml`.
 
+## Who is speaking
+
+Clipsmith also tells the voices apart while preparing (`speakers.json`), so the transcript
+reads `S1: ...` / `S2: ...` when the speaker changes and rapid back-and-forth is marked
+`⇄ BACK-AND-FORTH`. It uses the [WeSpeaker ResNet34](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34)
+voice model (Apache-2.0, 27 MB, downloaded once and checksum-checked) on ONNX Runtime, which
+is already installed with Whisper: no extra install, account or token. It takes about 2 minutes
+per hour of speech on a recent laptop and is off in lite mode. Set `diarization: off` to skip
+it, or `speakers: 2` (any number) if it mixes people up.
+
+In face mode the speaker labels also steer the camera: Clipsmith finds every face with the
+small [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+model (MIT, 0.2 MB, downloaded once), works out whose mouth moves while each person talks,
+frames that person, pans smoothly and cuts when the speaker changes to someone across the
+room. During rapid back-and-forth between two people it stacks both faces (top and bottom).
+Settings under `face:` (`detector`, `max_pan_speed`, `two_speaker`).
+
 ## Weak or older computers (lite mode)
 
 Clipsmith checks the computer on every run. On a machine without an Apple Silicon or
@@ -342,10 +359,12 @@ switches to **lite** mode automatically:
 
 - Whisper `base` with greedy decoding (beam 1) and one CPU core left free
 - Whisper and ffmpeg run at low priority, so the computer stays usable
-- 720p downloads, and face tracking checks one frame per second
+- 720p downloads, and face tracking checks one frame per second with the simpler detector
+  (the biggest face, no speaker-aware camera)
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)
+- No speaker labels (`diarization: on` turns them back on)
 - No zoom punch-ins
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips

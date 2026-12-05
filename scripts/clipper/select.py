@@ -24,14 +24,15 @@ SELECTION RULES
 - Length between {min_s} and {max_s} seconds.
 - Never start or end mid-sentence (times are snapped to word boundaries automatically, with 0.3 s padding before and 0.5 s after).
 - Avoid ad reads/sponsor segments, dead air, repeated content, and anything containing banned words. Follow the campaign brief.
-- Loud peaks (LOUD), laughter (LAUGH), applause or cheering (APPLAUSE), fast excited talking (FAST), a raised voice (PITCH), strong opinions, surprising facts, conflict, emotional moments and story moments score high.
+- Loud peaks (LOUD), laughter (LAUGH), applause or cheering (APPLAUSE), fast excited talking (FAST), a raised voice (PITCH), rapid back-and-forth between speakers (BACK-AND-FORTH), strong opinions, surprising facts, conflict, emotional moments and story moments score high.
 - No overlapping clips. Spread picks across the whole video, not all from one section.
 - Most clips are one continuous stretch. If the setup and the payoff are far apart, you may join up to 3 segments into one clip (in time order, total length still {min_s}-{max_s} s). Only do this when the joined clip reads naturally with no missing context, and say so in reason. Filler words (um, uh) and long pauses are cut automatically.
 - Captions: 3 distinct variants per clip (different wording and angle: e.g. a curiosity hook, a bold quote/claim, a question to the viewer). Do NOT add hashtags or @mentions yourself; the required ones are added automatically.
 """
 
 MARKS_LEGEND = ("🔊 LOUD = loudness peak, 😂 LAUGH = laughter, 👏 APPLAUSE = applause/cheering, "
-                "⚡ FAST = unusually fast talking, ↑ PITCH = raised voice, ✂ CUT = camera/scene cut")
+                "⚡ FAST = unusually fast talking, ↑ PITCH = raised voice, ✂ CUT = camera/scene cut, "
+                "⇄ BACK-AND-FORTH = rapid speaker changes")
 
 MOMENT_SCHEMA = """\
 Output a JSON array, best clip first:
@@ -105,12 +106,14 @@ HEURISTIC_WEIGHTS = {
     "motion": 0.5,        # mean motion z-score, clipped to -1..2 (action on screen)
     "cuts": 0.2,          # scene cuts per 10 s, max 2 (visual variety)
     "music": -1.5,        # share of seconds where music > 0.5 (intros, breaks, copyright risk)
+    "back_and_forth": 0.8,  # share of seconds with turn_rate >= TURNS_FAST (needs diarization)
     # [topics] (topics.json: sentence embeddings, or word overlap without the model)
     "topic_shift": -1.0,  # strongest topic change in the middle half of the clip (0..2, z-score above 1)
 }
 # Thresholds for transcript marks and features.
 FAST_Z = 1.5
 PITCH_Z = 1.5
+TURNS_FAST = 9.0   # speaker changes per minute that count as rapid back-and-forth
 
 LAUGH_RE = re.compile(r"\b(ha(ha)+|lol|lmao|\(laugh\w*\)|\[laugh\w*\]|laughing|laughter)\b", re.I)
 SENT_END_RE = re.compile(r"[.!?…][\"')\]]*$")
@@ -123,10 +126,11 @@ HOT_WORDS = re.compile(r"\b(never|always|crazy|insane|secret|truth|nobody|everyo
 
 # ---------------------------------------------------------------- transcript
 def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, signals: dict | None = None) -> list[dict]:
-    """Group words into readable lines of up to ~max_line_s seconds, broken at sentence ends.
+    """Group words into readable lines of up to ~max_line_s seconds, broken at sentence ends
+    and at speaker changes (when words carry a "speaker" from diarize.load_transcript).
 
     Marks come from loudness and the text, plus signals.json when given: model-detected
-    laughter/applause, fast speech, raised pitch and scene cuts."""
+    laughter/applause, fast speech, raised pitch, scene cuts and rapid speaker changes."""
     from .signals import SignalView
     sv = SignalView(signals)
     lines, cur = [], []
@@ -135,7 +139,8 @@ def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, sig
         if not words:
             continue
         for w in words:
-            if cur and (w["start"] - cur[-1]["end"] > 1.5 or w["end"] - cur[0]["start"] > max_line_s):
+            if cur and (w["start"] - cur[-1]["end"] > 1.5 or w["end"] - cur[0]["start"] > max_line_s
+                        or w.get("speaker") != cur[-1].get("speaker")):
                 lines.append(cur)
                 cur = []
             cur.append(w)
@@ -163,7 +168,14 @@ def transcript_lines(transcript: dict, loud: dict, max_line_s: float = 14.0, sig
             marks.append("↑ PITCH")
         if sv.count("scene_cut", a, b):
             marks.append("✂ CUT")
-        out.append({"start": a, "end": b, "text": text, "marks": marks})
+        if sv.mean("turn_rate", a, b) >= TURNS_FAST:
+            marks.append("⇄ BACK-AND-FORTH")
+        ln = {"start": a, "end": b, "text": text, "marks": marks}
+        spk = ws[0].get("speaker")
+        if spk:
+            ln["speaker"] = spk
+            ln["speaker_changed"] = not out or out[-1].get("speaker") != spk
+        out.append(ln)
     return out
 
 
@@ -182,9 +194,11 @@ def chunk_lines(lines: list[dict], minutes: float) -> list[list[dict]]:
     return chunks
 
 
-def format_line(ln: dict, hours: bool) -> str:
+def format_line(ln: dict, hours: bool, show_speaker: bool = False) -> str:
+    """[mm:ss] text  marks, with "S2: " before the text when the speaker changes (or show_speaker)."""
     m = ("  " + " ".join(ln["marks"])) if ln["marks"] else ""
-    return f"[{fmt_time(ln['start'], hours)}] {ln['text']}{m}"
+    who = f"{ln['speaker']}: " if ln.get("speaker") and (show_speaker or ln.get("speaker_changed")) else ""
+    return f"[{fmt_time(ln['start'], hours)}] {who}{ln['text']}{m}"
 
 
 # ------------------------------------------------------------------ snapping
@@ -645,6 +659,7 @@ def signal_features(sv, a: float, b: float) -> dict:
         f["motion"] = max(-1.0, min(2.0, sv.mean("motion_z", a, b)))
     f["cuts"] = min(2.0, sv.count("scene_cut", a, b) / max(1.0, (b - a) / 10))
     f["music"] = sv.share_above("music", 0.5, a, b)
+    f["back_and_forth"] = sv.share_above("turn_rate", TURNS_FAST - 1e-9, a, b)
     return f
 
 
@@ -895,6 +910,8 @@ def _reason(c: dict, loud: dict, sv=None) -> str:
         bits.append("raised voice")
     if sv and sv.share_above("speech_rate_z", FAST_Z, c["start"], c["end"]) > 0.1:
         bits.append("fast talking")
+    if sv and sv.share_above("turn_rate", TURNS_FAST - 1e-9, c["start"], c["end"]) > 0.2:
+        bits.append("back-and-forth")
     hw = len(HOT_WORDS.findall(c["text"]))
     if hw:
         bits.append(f"{hw} strong words")
@@ -1019,7 +1036,7 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
         parts.append(taste)
     parts.append(MOMENT_SCHEMA)
     parts.append("Reply with ONLY the JSON array.\n\nTRANSCRIPT ([time] text; " + MARKS_LEGEND + "):")
-    parts.append("\n".join(format_line(ln, hours) for ln in lines))
+    parts.append("\n".join(format_line(ln, hours, show_speaker=i == 0) for i, ln in enumerate(lines)))
     return "\n\n".join(parts)
 
 

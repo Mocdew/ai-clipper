@@ -239,9 +239,10 @@ def find_moments_file(moments_dir: Path, name: str) -> Path | None:
 
 def select_case(folder: Path, cfg: dict, mode: str, k: int, moments_file: Path | None = None) -> tuple[list[dict], list[str]]:
     """Run selection (or read moments_file) and snap the picks exactly like `render` does."""
+    from .diarize import load_transcript
     from .select import _title, generate_candidates, heuristic_pick, llm_pick, load_moments, load_topics, snap_moments
     from .transcribe import all_words
-    trans = read_json(folder / "transcript.json")
+    trans = load_transcript(folder)
     loud = read_json(folder / "loudness.json", {"peaks": []})
     meta = read_json(folder / "meta.json", {})
     if not trans:
