@@ -403,7 +403,8 @@ def main() -> int:
     img = cv2.imread(str(sheet)) if sheet.exists() else None
     check(img is not None and (img.shape[1], img.shape[0]) == (1599, 608),
           f"candidate sheet is 3x2 tiles of 16:9 within 1600 px ({None if img is None else img.shape[:2]})")
-    check((folder / "frames" / "at_60-90.jpg").exists() and "1:00" in p.stdout.replace("01:00", "1:00"),
+    # 6 frames at the slice middles of 60-90 s: 62.5, 67.5, ... 87.5 s
+    check((folder / "frames" / "at_60-90.jpg").exists() and "frames at 01:02" in p.stdout and "01:28" in p.stdout,
           "--at range sheet saved and its frame times listed")
     p = run(["frames", str(folder), "--ids", "1"], base)
     check("(cached)" in p.stdout, "unchanged sheet comes from the cache")
