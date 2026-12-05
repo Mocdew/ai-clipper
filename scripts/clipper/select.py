@@ -319,8 +319,11 @@ def _moment_record(m: dict, a: float, b: float, duration: float, text: str, bann
 
 
 def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list[float] | None = None,
-                 n: int | None = None) -> tuple[list[dict], list[str]]:
-    """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings)."""
+                 n: int | None = None, prior: tuple[float, float] | None = None) -> tuple[list[dict], list[str]]:
+    """Snap to word/sentence boundaries, enforce length, drop overlaps. Returns (clean, warnings).
+
+    prior: the user's typical (start, end) adjustment from their review edits (taste.py),
+    added to picked times before snapping. Not applied to times the user set by hand."""
     warnings: list[str] = []
     if not words:
         raise ClipperError("The transcript has no words (silent video or no speech found).")
@@ -345,6 +348,12 @@ def snap_moments(moments: list[dict], words: list[dict], cfg: dict, window: list
             continue
         parts = None
         raw_segs = _parse_segments(m.get("segments"))
+        if prior and any(prior) and not m.get("original"):
+            s, e = s + prior[0], max(s + prior[0] + 1.0, e + prior[1])
+            if raw_segs:
+                raw_segs = sorted(raw_segs)
+                raw_segs[0] = (raw_segs[0][0] + prior[0], raw_segs[0][1])
+                raw_segs[-1] = (raw_segs[-1][0], raw_segs[-1][1] + prior[1])
         if raw_segs:
             parts = _snap_segments(raw_segs, words, lo, hi, max_s, k, warnings)
             if parts and len(parts) == 1:
