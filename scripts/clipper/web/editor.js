@@ -82,7 +82,8 @@
     const coRow = e.cold ? `<div class="ed-part"><span class="lab">Cold open</span>` +
       `<span class="ed-t"><button data-c="0,-0.5">-0.5</button><b>${t2(e.cold[0])}</b><button data-c="0,0.5">+0.5</button></span>–` +
       `<span class="ed-t"><button data-c="1,-0.5">-0.5</button><b>${t2(e.cold[1])}</b><button data-c="1,0.5">+0.5</button></span>` +
-      ` <span class="ed-len">plays first, then again in place</span> <button class="ed-co-rm">Remove cold open</button></div>` : '';
+      ` <span class="ed-len">${F.cold_open ? 'plays first, then again in place' : 'cold_open is off in the settings, so a re-render drops it'}</span>` +
+      ` <button class="ed-co-rm">Remove cold open</button></div>` : '';
     const loopRow = (F.loop_endings || e.loop) ?
       `<label class="ed-loop"><input type="checkbox" class="ed-loopck" ${e.loop ? 'checked' : ''} ${F.loop_endings ? '' : 'disabled'}> Loop ending` +
       `${F.loop_endings ? '' : ' (loop_endings is off in the settings)'}</label>` : '';
@@ -90,8 +91,11 @@
     const wr = c.will_render, r = c.rendered || {};
     let len = `${total.toFixed(1)} s of video`;
     if (e.tdirty) len += ' (not saved yet)';
-    else if (wr) len = `${(wr.segments || [[wr.start, wr.end]]).reduce((s, p) => s + p[1] - p[0], 0).toFixed(1)} s of video → ` +
-      `${wr.seconds.toFixed(1)} s after tightening`;
+    else if (wr) {
+      const co = wr.cold_open ? wr.cold_open[1] - wr.cold_open[0] : 0;  // the keeps include the cold open
+      len = `${((wr.segments || [[wr.start, wr.end]]).reduce((s, p) => s + p[1] - p[0], 0) + co).toFixed(1)} s of video` +
+        (co ? ` (incl. ${co.toFixed(1)} s cold open)` : '') + ` → ${wr.seconds.toFixed(1)} s after tightening`;
+    }
     if (r.duration) len += ` · now rendered: ${Number(r.duration).toFixed(1)} s` +
       (r.tightened_seconds >= 0.05 ? ` (tightened −${Number(r.tightened_seconds).toFixed(1)} s)` : '') +
       (r.cold_open_seconds ? ` (cold open +${Number(r.cold_open_seconds).toFixed(1)} s)` : '');
