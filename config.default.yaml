@@ -133,6 +133,10 @@ captions:
   # Colors as #RRGGBB.
   color: "#FFFFFF"
   highlight_color: "#FFE600"
+  # Highlight numbers and extra words in a different color. Empty = off, so
+  # the default look is unchanged; set a color to enable, e.g. "#00E5FF".
+  keyword_color: ""
+  keywords: []   # extra words to always highlight (whole words, case-insensitive)
   outline_color: "#000000"
   outline: 7
   shadow: 2
@@ -251,3 +255,33 @@ schedule:
   posts_per_day: 3
   first_post_hour: 10       # 24h clock, your local time
   hours_between_posts: 4
+
+# ---------------------------------------------------------------------
+# Analytics import ("clipper_cli.py analytics import <export file>")
+# ---------------------------------------------------------------------
+# Reads only files you export yourself from YouTube Studio, TikTok Studio or
+# Meta Business Suite. Nothing logs in to or scrapes the platforms. Results are
+# kept on this computer in <data folder>/profile/analytics.json.
+analytics:
+  # Where imported results are kept. Empty = <data folder>/profile/analytics.json
+  # (shared by all your projects). Set a file path to keep one per project.
+  store:
+  # Folder that holds your clip folders, searched when matching posts to clips.
+  root: clips-output
+  # How alike (0-1) a post's caption/title must be to a clip's title or captions
+  # to match automatically. Lower = more automatic matches, more mistakes.
+  match_threshold: 0.6
+  # The best clip must beat the second best by this much, or the row is left for
+  # you to link by hand.
+  match_margin: 0.05
+  # The report only shows feature correlations with at least this many posts.
+  min_samples: 30
+  # Exports change their column names. Add yours here if a column isn't found,
+  # per platform and field. Fields: post_id, title, url, published,
+  # post_duration, views, avg_watch_seconds, avg_pct_viewed, completion_rate,
+  # likes, shares, comments, follows, saves, reach. Example:
+  #   columns:
+  #     tiktok:
+  #       views: "Video Views"
+  #       completion_rate: ["Watched full video", "Full watch rate"]
+  columns: {}

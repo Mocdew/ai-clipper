@@ -78,6 +78,7 @@ def face_track(video: str, start: float, end: float, src_w: int, src_h: int, cfg
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     cap = cv2.VideoCapture(video)
     if not cap.isOpened():
+        log(f"Couldn't open the video file {video}; face tracking reports 0% and the clip falls back to blur.")
         return {"ratio": 0.0, "xs": []}
     det_w = 640
     scale = det_w / max(1, src_w)
