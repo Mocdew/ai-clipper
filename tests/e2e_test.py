@@ -396,6 +396,27 @@ def main() -> int:
     p = run(["frame", str(folder), "--at", "30"], base)
     check((folder / "frame_grid.jpg").exists(), "frame grid screenshot saved")
 
+    print("\n[8b] contact sheets for the AI (frames)")
+    import cv2
+    p = run(["frames", str(folder), "--ids", "1", "--at", "1:00-1:30"], base)
+    sheet = folder / "frames" / "cand_1.jpg"
+    img = cv2.imread(str(sheet)) if sheet.exists() else None
+    check(img is not None and (img.shape[1], img.shape[0]) == (1599, 608),
+          f"candidate sheet is 3x2 tiles of 16:9 within 1600 px ({None if img is None else img.shape[:2]})")
+    # 6 frames at the slice middles of 60-90 s: 62.5, 67.5, ... 87.5 s
+    check((folder / "frames" / "at_60-90.jpg").exists() and "frames at 01:02" in p.stdout and "01:28" in p.stdout,
+          "--at range sheet saved and its frame times listed")
+    p = run(["frames", str(folder), "--ids", "1"], base)
+    check("(cached)" in p.stdout, "unchanged sheet comes from the cache")
+    first_clip = json.loads((folder / "clips.json").read_text())["clips"][0]["file"]
+    p = run(["frames", str(folder), "--clip", first_clip], base)
+    cs = list((folder / "frames").glob("clip_*.jpg"))
+    img = cv2.imread(str(cs[0])) if cs else None
+    check(img is not None and img.shape[1] <= 1600 and img.shape[0] > img.shape[1],
+          f"rendered 9:16 clip sheet saved ({None if img is None else img.shape[:2]})")
+    p = run(["frames", str(folder), "--ids", "99"], base, expect_ok=False)
+    check(p.returncode != 0 and "No candidate 99" in p.stderr, "unknown candidate id -> friendly error")
+
     print("\n[9] campaign mode")
     (base / "campaigns").mkdir()
     (base / "campaigns" / "acme.yaml").write_text(

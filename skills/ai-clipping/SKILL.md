@@ -124,6 +124,13 @@ critique your picks.** For a short video this is still one pass: read, score, ch
    anywhere inside the window or its context. Write `<folder>/judged.json`:
    `[{"id": 3, "suggested_start": 754.2, "suggested_end": 801.0, "hook": 8, "standalone": 7,
    "payoff": 8, "emotion": 6, "brief_fit": 10, "total": 7.75, "reason": "..."}]`.
+   **Look at the top ~2N.** `CLI frames "<folder>" --ids 3,7,12` (candidate ids) or
+   `--at 12:30-13:05,45:10` (time ranges, for candidates you found in the transcript) saves
+   one contact sheet per candidate, `<folder>/frames/cand_<id>.jpg` / `at_<start>-<end>.jpg`:
+   6 frames across the window in a 3x2 grid, each labelled with its time. Open each with the
+   Read tool. Lower the score for: a static or black screen, a slideshow, someone else's
+   watermark or logo, a face off-screen for most of the clip (podcasts), or gameplay with
+   nothing happening (streams). Say what you saw in `reason`.
 3. **B. Break ties.** Rank by total. Among the top ~2N, when two totals are within 1 point,
    ask: "Which would get more completed views from a cold audience?" Consider them in both
    orders (A vs B, then B vs A); move the lower one up only if it wins both ways.
