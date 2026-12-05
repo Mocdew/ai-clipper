@@ -287,7 +287,12 @@ def taste_section(prof: dict | None, niche: str | None = None, max_chars: int = 
     top = sorted(((k, r) for r, k in reasons.items() if r in REASON_TEXT and r != "other"), key=lambda x: (-x[0], x[1]))
     if top:
         lines.append("- Most rejected because: " + ", ".join(f"{REASON_TEXT[r]} ({k})" for k, r in top[:3]) + ".")
-    for e in prof.get("examples") or []:
+    # Approved and rejected examples take turns, so both kinds survive the length cap.
+    exs = prof.get("examples") or []
+    good = [e for e in exs if e.get("verdict") == "approved"]
+    bad = [e for e in exs if e.get("verdict") != "approved"]
+    mixed = [e for pair in zip(good, bad) for e in pair] + good[len(bad):] + bad[len(good):]
+    for e in mixed:
         head = "Approved" if e.get("verdict") == "approved" else \
             ("Rejected" + (f" ({e['reason']})" if e.get("reason") else ""))
         line = f'- {head}: "{e.get("title") or ""}"'
@@ -295,7 +300,7 @@ def taste_section(prof: dict | None, niche: str | None = None, max_chars: int = 
             line += f' - starts "{e["first_line"]}"'
         if e.get("note"):
             line += f" - note: {e['note']}"
-        lines.append(line)
+        lines.append(_short(line, 240))
     out = []
     size = 0
     for ln in lines:

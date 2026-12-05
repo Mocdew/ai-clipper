@@ -99,6 +99,11 @@ Add `--force` only to redo everything.
    `--chunk 2`, ... **Read every chunk before choosing.** Note candidates as you go.
 2. Choose the best N moments following these rules:
 
+If the transcript header has a `# THIS USER'S TASTE` block, it was learned from this user's
+own approvals, rejections and trims in the review editor: weigh it when picking (it never
+overrides the rules below or a campaign brief). Mention `CLI profile --show` / `--reset` only
+if the user asks what Clipsmith learned about them.
+
 ### Selection rules
 - **Strong hook in the first 2 seconds:** start AT the most interesting line or the
   punchline, not the slow setup. The first sentence must make people stop scrolling.
