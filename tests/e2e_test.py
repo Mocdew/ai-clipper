@@ -5,8 +5,9 @@
 
 Creates a 3-minute synthetic video (test pattern + tone with a loud section), a fake
 transcript.json with word timestamps, then runs prepare -> transcript -> render for all
-three reframe modes, heuristic mode, batch mode, the LLM JSON parser and the
-selection benchmark on its synthetic cases.
+three reframe modes, heuristic mode, batch mode, the LLM JSON parser, the
+selection benchmark on its synthetic cases, tighter/joined clips, and the 4:5 / 1:1
+sizes, .srt files and --no-burn.
 The work folder name contains spaces on purpose.
 """
 from __future__ import annotations
@@ -72,14 +73,17 @@ def probe(path: Path) -> dict:
     return json.loads(out.stdout)
 
 
-def check_clip(path: Path, label: str) -> None:
+def check_clip(path: Path, label: str, size: tuple[int, int] = (1080, 1920)) -> None:
     check(path.exists() and path.stat().st_size > 10000, f"{label}: {path.name} exists")
     if not path.exists():
         return
     info = probe(path)
     v = [s for s in info["streams"] if s["codec_type"] == "video"]
     a = [s for s in info["streams"] if s["codec_type"] == "audio"]
-    check(bool(v) and v[0]["width"] == 1080 and v[0]["height"] == 1920, f"{label}: 1080x1920")
+    check(bool(v) and (v[0]["width"], v[0]["height"]) == size, f"{label}: {size[0]}x{size[1]}"
+          + ("" if not v or (v[0]["width"], v[0]["height"]) == size else f" (got {v[0]['width']}x{v[0]['height']})"))
+    srt = path.with_suffix(".srt")
+    check(srt.exists() and "-->" in srt.read_text(encoding="utf-8"), f"{label}: {srt.name} written next to the clip")
     check(bool(a), f"{label}: has audio")
     fr = v[0].get("r_frame_rate", "0/1") if v else "0/1"
     n, d = fr.split("/")
@@ -109,11 +113,13 @@ class _HTMLCheck(HTMLParser):
             self._in_data = False
 
 
-def check_outputs(folder: Path, n: int, label: str) -> list[dict]:
+def check_outputs(folder: Path, n: int, label: str, size: tuple[int, int] = (1080, 1920)) -> list[dict]:
     clips = sorted((folder / "clips").glob("*.mp4"))
     check(len(clips) == n, f"{label}: {n} clips rendered (got {len(clips)})")
+    srts = sorted((folder / "clips").glob("*.srt"))
+    check(len(srts) == n, f"{label}: one .srt per clip, no stale ones (got {len(srts)})")
     for c in clips:
-        check_clip(c, label)
+        check_clip(c, label, size)
     with open(folder / "post_queue.csv", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     check(len(rows) == n * 3, f"{label}: post_queue.csv has {n}x3 rows (got {len(rows)})")
@@ -475,6 +481,78 @@ def main() -> int:
     check(p.returncode == 2 and "column names" in p.stderr and "Traceback" not in p.stderr,
           "analytics: unreadable export -> friendly error")
     yaml_path.write_text(yaml_now, encoding="utf-8")
+
+    print("\n[17] 4:5 and 1:1 output, .srt in sync with the burned captions, --no-burn")
+    def srt_cues_of(path: Path) -> list[tuple[float, float, str]]:
+        txt = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        out = []
+        for blk in [b for b in txt.strip().split("\n\n") if b.strip()]:
+            ln = blk.split("\n")
+            m_ = _re.match(r"(\d+):(\d+):(\d+),(\d+) --> (\d+):(\d+):(\d+),(\d+)$", ln[1])
+            g = [int(x) for x in m_.groups()] if m_ else [0] * 8
+            out.append((g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000,
+                        g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000, " ".join(ln[2:])))
+        return out
+
+    def ass_events(path: Path) -> list[float]:
+        return [int(h) * 3600 + int(m_) * 60 + float(s_) for h, m_, s_ in
+                _re.findall(r"Dialogue: 0,(\d+):(\d+):(\d+\.\d+),", path.read_text(encoding="utf-8"))]
+
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "blur", "--campaign", "acme",
+             "--aspect", "4:5"], base)
+    check(p.stdout.count("Rendering ") == 2, "changing the aspect re-rendered the cached clips")
+    feed = check_outputs(folder, 2, "4:5", size=(1080, 1350))
+    check(all(c.get("width") == 1080 and c.get("height") == 1350 and c.get("srt") for c in feed),
+          "clips.json has the 4:5 size and the .srt path")
+    for c in feed:
+        clip = folder / c["file"]
+        ass_p = folder / "work" / (clip.stem + ".ass")
+        check("PlayResY: 1350" in ass_p.read_text(encoding="utf-8"), f"{c['title']}: captions laid out for 1350 px")
+        cues = srt_cues_of(clip.with_suffix(".srt"))
+        ev = ass_events(ass_p)
+        dur_file = float(probe(clip)["format"]["duration"])
+        check(len(cues) >= 3, f"{c['title']}: .srt has cues ({len(cues)})")
+        check(all(any(abs(a_ - e) <= 0.011 for e in ev) for a_, _, _ in cues),
+              f"{c['title']}: every .srt cue starts with a burned caption event")
+        check(all(b_ <= dur_file + 0.05 and a_ < b_ for a_, b_, _ in cues)
+              and all(x[1] <= y[0] + 1e-6 for x, y in zip(cues, cues[1:])),
+              f"{c['title']}: .srt cues in order, inside the clip ({dur_file:.2f}s)")
+        check(all(len(line) <= 42 for blk in clip.with_suffix(".srt").read_text(encoding="utf-8").split("\n\n")
+                  for line in blk.split("\n")[2:]), f"{c['title']}: .srt lines are at most 42 characters")
+        if c["title"] == "Tight one":
+            check(not _re.search(r"\bum\b", " ".join(t for _, _, t in cues), _re.I), "cut 'um's are not in the .srt")
+    frame(folder / feed[0]["file"], 3.0, shots / "aspect-4x5.png")
+
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "split", "--campaign", "acme",
+             "--aspect", "1:1"], base)
+    square = check_outputs(folder, 2, "1:1", size=(1080, 1080))
+    check(all(c["reframe"] == "split" for c in square), "1:1 rendered in split mode")
+    frame(folder / square[0]["file"], 3.0, shots / "aspect-1x1.png")
+
+    for old_ass in (folder / "work").glob("*.ass"):
+        old_ass.unlink()
+    burned = folder / square[0]["file"]
+    burned_png = shots / "burned-1x1.png"
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", "3", "-i", str(burned),
+                    "-frames:v", "1", str(burned_png)], check=True)
+    p = run(["render", str(folder), "--moments", str(mp3), "--reframe", "split", "--campaign", "acme",
+             "--aspect", "1:1", "--no-burn"], base)
+    check(p.stdout.count("Rendering ") == 2, "--no-burn re-rendered the cached clips")
+    plain = check_outputs(folder, 2, "no-burn", size=(1080, 1080))
+    check(not list((folder / "work").glob("*.ass")), "--no-burn writes no .ass (no subtitles filter)")
+    check(all((folder / c["srt"]).exists() for c in plain), "--no-burn still writes the .srt files")
+    plain_png = shots / "noburn-1x1.png"
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", "3", "-i", str(folder / plain[0]["file"]),
+                    "-frames:v", "1", str(plain_png)], check=True)
+    try:
+        import cv2
+        import numpy as np
+        b_img, p_img = cv2.imread(str(burned_png)), cv2.imread(str(plain_png))
+        band = slice(int(1080 * 0.5), int(1080 * 0.85))  # where the captions sit (position_y ~0.70)
+        diff = float(np.abs(b_img[band].astype(int) - p_img[band].astype(int)).mean())
+        check(diff > 2.0, f"burned frame differs from the --no-burn frame in the caption band (mean diff {diff:.1f})")
+    except ImportError:
+        print("  (skipped the pixel check: no OpenCV)")
 
     print(f"\nFrames for visual check: {shots}")
     print(f"RESULT: {'ALL PASSED' if not failures else str(len(failures)) + ' FAILED'}")

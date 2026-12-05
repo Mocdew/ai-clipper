@@ -34,6 +34,9 @@ faster-whisper elsewhere), OpenCV finds faces, and ffmpeg renders.
 You get:
 
 - `clips/01_<title>.mp4`, ... at 1080x1920, 30 fps, with word-by-word animated captions
+  (or 1080x1350 / 1080x1080, see [Feed sizes and .srt captions](#feed-sizes-and-srt-captions))
+- `clips/01_<title>.srt`, ...: the same captions as a subtitle file, for the platforms' own
+  caption upload
 - `review.html`: double-click it to watch every clip, see why it was picked, copy captions,
   and tick a pre-posting checklist
 - `post_queue.csv`: file, caption, hashtags, platform and a suggested post time for each post
@@ -172,6 +175,23 @@ has a `segments` list:
 ```json
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
+
+### Feed sizes and .srt captions
+
+Clips are 9:16 (1080x1920) by default. For feed posts, ask for *"4:5"* or *"square"*, or
+pass `--aspect 4:5` (1080x1350) or `--aspect 1:1` (1080x1080) to `render`. Face tracking,
+blur, split screen, zoom and caption position all adapt to the shape. To make it your
+default, put it in `clipper.yaml` (keep the quotes):
+
+```yaml
+aspect: "4:5"
+```
+
+Every clip also gets an `.srt` next to it with the same timing as the burned-in captions
+(filler cuts and joined parts included), at most 2 lines of 42 characters. Upload it as the
+platform's own captions. If you'd rather not have captions burned into the video at all,
+say *"no captions on the video"* or pass `--no-burn` (`captions: {burn: false}` in
+`clipper.yaml`); the `.srt` is still written.
 
 ### Finding the facecam box numbers (split mode)
 

@@ -52,6 +52,8 @@ From the user's request (or `$ARGUMENTS` when invoked as a command) work out:
 | whisper model | `small` (`base` in lite mode) | "fast", "quick" -> `--model base`; "most accurate" -> `--model medium` |
 | performance | `auto` (lite on weak computers) | "my PC is slow", "old laptop", "lite mode", "it froze last time" -> `--performance lite`; "full quality" -> `--performance normal` |
 | facecam box | config | "facecam is top right" -> see Split mode below |
+| aspect | `9:16` (1080x1920) | "for the Instagram feed", "4:5", "portrait post" -> `--aspect 4:5` (1080x1350); "square", "1:1", "LinkedIn" -> `--aspect 1:1` (1080x1080) |
+| burned captions | on | "no captions on the video", "I'll add captions in TikTok", "clean video" -> `--no-burn` (the .srt is still written) |
 
 If no source was given, ask for it. Otherwise don't ask questions: choose sensible
 defaults and say what you chose.
@@ -147,7 +149,7 @@ good moments; then pick fewer and say why.
 
 ## Step 3: render
 
-`CLI render "<folder>" --moments "<folder>/moments.json" [--reframe face|blur|split] [--campaign ..] [--facecam-box l,t,w,h] [--performance ..]`
+`CLI render "<folder>" --moments "<folder>/moments.json" [--reframe face|blur|split] [--aspect 9:16|4:5|1:1] [--no-burn] [--campaign ..] [--facecam-box l,t,w,h] [--performance ..]`
 
 Rendering takes roughly 10-40 s per clip; for more than ~6 clips run it in the background
 too. It prints `WARNING:` lines when it had to adjust a moment (too long, overlapping,
@@ -156,6 +158,9 @@ update moments.json and render again (finished clips are cached).
 
 Use `--dry-run` to see the snapped start/end times (and joined segments) without rendering.
 The summary shows how many seconds tightening cut from each clip (`tightened -3.1s`).
+Every clip also gets `clips/<name>.srt` (same timing as the burned captions, cuts included)
+for the platforms' own caption upload. Changing `--aspect` or `--no-burn` re-renders the
+clips; the cache knows about both.
 
 ### Split mode (gaming / streams with a facecam)
 The facecam and gameplay boxes are `[left, top, width, height]` as fractions of the frame.
@@ -170,6 +175,8 @@ Keep it short:
 - clip count and the folder path (`clips-output/<name>/clips/`)
 - one line per clip: `01. Title (0:45) - why it's good`
 - any warnings that matter (fallbacks to blur, dropped clips, banned words)
+- if `--no-burn` was used: the captions are in the `.srt` next to each clip, to upload as
+  the platform's own captions
 - "Open `review.html` (double-click it) to watch every clip and copy the captions before
   posting. `post_queue.csv` has a suggested schedule for a scheduler like Postiz or Buffer."
 - one line: post each clip manually, follow the campaign brief, and don't post the same file
