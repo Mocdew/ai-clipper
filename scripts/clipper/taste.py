@@ -103,6 +103,7 @@ def clip_features(m: dict, words: list[dict], signals: dict | None = None) -> di
             break
     hook = " ".join(first)
     f = {"duration": round(dur, 2), "parts": len(spans), "score": m.get("score"),
+         "cold_open": bool(m.get("cold_open")), "loop": bool(m.get("loop")),
          "words_per_second": round(len(ws) / dur, 2) if dur > 0 else 0.0,
          "first_line": hook, "hook_question": hook.rstrip(" \"')").endswith("?"),
          "hook_number": bool(re.search(r"\d", " ".join(first[:10])))}

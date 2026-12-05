@@ -64,7 +64,7 @@ approved    true (approved), false (rejected) or null (no decision yet)
 reject_reason  one of weak_hook, needs_context, boring, wrong_crop, other, or null
 note        free text from the user ("" when none)
 captions, headline   the current post captions and headline
-features    the clip after this save: duration (s, before tightening), parts, score,
+features    the clip after this save: duration (s, before tightening), parts, score, cold_open, loop,
             words_per_second, first_line (its first sentence), hook_question, hook_number,
             rubric (judge scores, when the moment has them), signals (signal-map features
             averaged over the clip: applause, fast_speech, pitch_jump, animated, energy_hook,

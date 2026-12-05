@@ -865,6 +865,10 @@ def build_prompt(lines: list[dict], cfg: dict, n: int, hours: bool) -> str:
         parts.append("CAMPAIGN BRIEF (follow it):\n" + str(camp["brief"]).strip())
     if camp.get("banned_words"):
         parts.append("BANNED WORDS (never pick a moment containing these): " + ", ".join(camp["banned_words"]))
+    from .taste import load, taste_section
+    taste = taste_section(load(cfg), cfg.get("niche"))
+    if taste:
+        parts.append(taste)
     parts.append(MOMENT_SCHEMA)
     parts.append("Reply with ONLY the JSON array.\n\nTRANSCRIPT ([time] text; " + MARKS_LEGEND + "):")
     parts.append("\n".join(format_line(ln, hours) for ln in lines))
