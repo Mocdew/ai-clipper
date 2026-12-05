@@ -1,0 +1,15 @@
+# Keep the Docker build context small: code only, never media or outputs.
+.git
+.github
+.claude
+**/__pycache__
+clips-output
+campaigns
+bench/.work
+assets
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.m4a
+.coverage*

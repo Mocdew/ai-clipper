@@ -38,6 +38,11 @@ Keep the quotes: the path may contain spaces.
    installs mlx-whisper so Whisper runs on the Mac's GPU (several times faster). If an NVIDIA
    GPU is found on Windows/Linux it installs the CUDA libraries so Whisper runs on the GPU
    (float16); otherwise Whisper runs on the CPU (int8).
+   Setup installs with uv (a fast package installer) when it's installed, else with pip;
+   both install the same pinned versions. If the output says "Tip: setup is much faster
+   with uv", you may offer to run `<tool> setup --install-uv` (ask first: it downloads uv
+   with Astral's official installer into Clipsmith's data folder; nothing else on the
+   system changes). Not needed: pip works fine, only slower.
 
 5. **YouTube (optional).** Recent yt-dlp versions need a JavaScript runtime for YouTube.
    If `deno --version` fails, suggest: Mac `brew install deno`, Windows
