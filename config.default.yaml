@@ -25,7 +25,8 @@ niche: podcast
 #   low process priority (the PC stays usable), 720p downloads,
 #   face.sample_every 1.0, a hardware video encoder when one works
 #   (video.encoder auto, else libx264 with preset superfast), and no
-#   audio-event model or motion signal (signals.audio_events / motion off).
+#   audio-event model or motion signal (signals.audio_events / motion off),
+#   and no zoom punch-ins (zoom_punch off).
 # auto = lite when the computer has no Apple Silicon or NVIDIA GPU and has
 #   4 or fewer CPU threads, or 8 GB RAM or less with 4 or fewer cores.
 # Any setting you put in clipper.yaml still wins over the lite values.
@@ -72,6 +73,13 @@ language:
 # ---------------------------------------------------------------------
 # Vertical framing (1080x1920, 30 fps)
 # ---------------------------------------------------------------------
+# Output shape. Keep the quotes (without them YAML reads 4:5 as a number).
+#   "9:16" = 1080x1920, full-screen TikTok / Reels / Shorts (default)
+#   "4:5"  = 1080x1350, Instagram and Facebook feed posts
+#   "1:1"  = 1080x1080, square feed posts, LinkedIn, X
+# Face, blur and split framing, zoom and caption position all adapt to it.
+aspect: "9:16"
+
 # face  = follow the speaker's face (best for podcasts / interviews)
 # blur  = whole frame in the middle with a blurred copy behind it
 # split = facecam on top, gameplay below (best for streams)
@@ -104,6 +112,9 @@ captions:
   # bold keeps the current defaults; minimal and boxed provide alternative styles.
   preset: bold
   enabled: true
+  # false = don't burn captions into the video. Every clip still gets an .srt
+  # file next to it (clips/<name>.srt) to upload as the platform's own captions.
+  burn: true
   font: Arial
   font_size: 82
   bold: true
@@ -118,11 +129,42 @@ captions:
   # Colors as #RRGGBB.
   color: "#FFFFFF"
   highlight_color: "#FFE600"
+  # Highlight numbers and extra words in a different color. Empty = off, so
+  # the default look is unchanged; set a color to enable, e.g. "#00E5FF".
+  keyword_color: ""
+  keywords: []   # extra words to always highlight (whole words, case-insensitive)
   outline_color: "#000000"
   outline: 7
   shadow: 2
   # Color the word being spoken right now (karaoke style).
   karaoke: true
+
+# ---------------------------------------------------------------------
+# Hook headline (a short title at the top for the first few seconds)
+# ---------------------------------------------------------------------
+# White text on a colored box near the top of the clip, e.g. "He quit on
+# day one". The text is the moment's "headline" (the AI writes it: a
+# curiosity hook, not a spoiler), or the clip's title when there is none.
+# Burned in with the captions, so it costs no extra rendering time.
+headline:
+  enabled: false
+  # How long it stays on screen (seconds).
+  seconds: 3.0
+  font: Arial
+  font_size: 66
+  bold: true
+  uppercase: false
+  text_color: "#FFFFFF"
+  box_color: "#E11D48"
+  # Space between the text and the edge of the box (pixels).
+  box_padding: 18
+  # Vertical position of the top of the headline, as a share of the height
+  # from the top. 0.12 = clear of the phone's status bar and app header.
+  position_y: 0.12
+  # Longer headlines wrap to a second line; anything past 2 lines is cut ("…").
+  max_chars_per_line: 22
+  # Fade-out at the end (seconds).
+  fade_out: 0.3
 
 # ---------------------------------------------------------------------
 # Tighter clips (filler words and long pauses)
@@ -140,6 +182,37 @@ tighten:
   min_keep: 0.25
   # Don't cut anything in the first N seconds (0 = the hook may be tightened too).
   protect_first_seconds: 0
+
+# ---------------------------------------------------------------------
+# Zoom punch-ins
+# ---------------------------------------------------------------------
+# auto = a quick, smooth zoom-in (about 12%, held for half a second) when
+# the speaker gets loud, raises their voice, says a strong word ("never",
+# "insane", "!") or the room laughs or claps. At most one every 4 seconds
+# and never in the first second. Works in face, blur and split mode (in
+# split mode only the facecam zooms). off = no punch-ins. Lite mode turns
+# this off; set it to auto in clipper.yaml to keep it on a slow computer.
+zoom_punch: auto
+
+# ---------------------------------------------------------------------
+# Cold open and loop endings (both off unless you turn them on)
+# ---------------------------------------------------------------------
+# Cold open: the clip starts with its strongest line (2-6 seconds from
+# later in the clip), hard-cuts back to the beginning and then plays in
+# full, so that line is heard twice. The clip gets 2-6 s longer.
+#   auto = the AI may add one when the best line is more than 5 s in
+#   off  = never (any "cold_open" in moments.json is ignored)
+cold_open: off
+
+# Loop endings: for clips the AI marks with "loop": true, the end moves
+# (at most 3 s) to a sentence end followed by a pause, preferring endings
+# that lead back into the first line (a question, "and he said..."). The
+# usual 0.5 s of padding after the last word becomes 0.15 s (faded out)
+# and the padding before the first word 0.1 s, so when the video replays,
+# the last frame cuts cleanly into the first.
+#   auto = the AI may ask for a loop ending
+#   off  = never (any "loop" in moments.json is ignored)
+loop_endings: off
 
 # ---------------------------------------------------------------------
 # Anti-spam variation
@@ -236,3 +309,33 @@ schedule:
   posts_per_day: 3
   first_post_hour: 10       # 24h clock, your local time
   hours_between_posts: 4
+
+# ---------------------------------------------------------------------
+# Analytics import ("clipper_cli.py analytics import <export file>")
+# ---------------------------------------------------------------------
+# Reads only files you export yourself from YouTube Studio, TikTok Studio or
+# Meta Business Suite. Nothing logs in to or scrapes the platforms. Results are
+# kept on this computer in <data folder>/profile/analytics.json.
+analytics:
+  # Where imported results are kept. Empty = <data folder>/profile/analytics.json
+  # (shared by all your projects). Set a file path to keep one per project.
+  store:
+  # Folder that holds your clip folders, searched when matching posts to clips.
+  root: clips-output
+  # How alike (0-1) a post's caption/title must be to a clip's title or captions
+  # to match automatically. Lower = more automatic matches, more mistakes.
+  match_threshold: 0.6
+  # The best clip must beat the second best by this much, or the row is left for
+  # you to link by hand.
+  match_margin: 0.05
+  # The report only shows feature correlations with at least this many posts.
+  min_samples: 30
+  # Exports change their column names. Add yours here if a column isn't found,
+  # per platform and field. Fields: post_id, title, url, published,
+  # post_duration, views, avg_watch_seconds, avg_pct_viewed, completion_rate,
+  # likes, shares, comments, follows, saves, reach. Example:
+  #   columns:
+  #     tiktok:
+  #       views: "Video Views"
+  #       completion_rate: ["Watched full video", "Full watch rate"]
+  columns: {}

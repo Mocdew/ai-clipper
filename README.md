@@ -34,6 +34,9 @@ faster-whisper elsewhere), OpenCV finds faces, and ffmpeg renders.
 You get:
 
 - `clips/01_<title>.mp4`, ... at 1080x1920, 30 fps, with word-by-word animated captions
+  (or 1080x1350 / 1080x1080, see [Feed sizes and .srt captions](#feed-sizes-and-srt-captions))
+- `clips/01_<title>.srt`, ...: the same captions as a subtitle file, for the platforms' own
+  caption upload
 - `review.html`: double-click it to watch every clip, see why it was picked, copy captions,
   and tick a pre-posting checklist
 - `post_queue.csv`: file, caption, hashtags, platform and a suggested post time for each post
@@ -192,6 +195,64 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Hook headline
+
+Many shorts open with a few words at the top ("He quit on day one") to make people stay.
+Turn it on with `--headline on`, by asking Claude for a headline, or in `clipper.yaml`:
+
+```yaml
+headline:
+  enabled: true
+  seconds: 3.0          # how long it stays on screen
+  box_color: "#E11D48"  # white text on this box
+```
+
+Claude writes a short curiosity hook for each clip (the `headline` field in `moments.json`);
+without one, the clip's title is used. It is burned in with the captions (no extra render
+pass), wraps to at most 2 lines, and fades out. Font, size, colours and position are under
+`headline:` in `config.default.yaml`.
+
+### Zoom punch-ins
+
+Clips get a quick, smooth zoom-in (about 12%) when the speaker gets loud, raises their
+voice, says something strong ("never", "insane", a "!") or the room laughs or claps. At most
+one every 4 seconds, never in the first second, and in split mode only the facecam zooms.
+Turn them off with `--zoom-punch off` or `zoom_punch: off` in `clipper.yaml`.
+
+### Cold opens and loop endings (optional)
+
+Two optional tricks, both off by default. Turn them on in `clipper.yaml`:
+
+```yaml
+cold_open: auto      # start some clips with their best line, then cut back to the beginning
+loop_endings: auto   # let some clips end where they flow back into their first line
+```
+
+- **Cold open:** when a clip's best line is more than 5 s in but the clip needs its setup,
+  Claude can add `"cold_open": [start, end]` (2-6 s). The clip opens with that line, cuts
+  back to the start and plays in full, so the line is heard twice (the clip gets 2-6 s longer).
+- **Loop ending:** for a clip marked `"loop": true`, the end moves to a nearby sentence end
+  followed by a pause (preferring endings like a question or "and he said...") and the
+  padding around the clip is trimmed to 0.1 s before / 0.15 s after (faded out), so when the
+  video replays, the last frame cuts cleanly into the first.
+
+### Feed sizes and .srt captions
+
+Clips are 9:16 (1080x1920) by default. For feed posts, ask for *"4:5"* or *"square"*, or
+pass `--aspect 4:5` (1080x1350) or `--aspect 1:1` (1080x1080) to `render`. Face tracking,
+blur, split screen, zoom and caption position all adapt to the shape. To make it your
+default, put it in `clipper.yaml` (keep the quotes):
+
+```yaml
+aspect: "4:5"
+```
+
+Every clip also gets an `.srt` next to it with the same timing as the burned-in captions
+(filler cuts and joined parts included), at most 2 lines of 42 characters. Upload it as the
+platform's own captions. If you'd rather not have captions burned into the video at all,
+say *"no captions on the video"* or pass `--no-burn` (`captions: {burn: false}` in
+`clipper.yaml`); the `.srt` is still written.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -244,6 +305,7 @@ switches to **lite** mode automatically:
 - Clips are encoded on the graphics chip (Intel Quick Sync, AMD or NVIDIA) when it works,
   otherwise with a faster x264 preset
 - No laughter/applause model and no motion signal (laughter is read from the transcript)
+- No zoom punch-ins
 
 The trade-off: captions can have a few more transcription mistakes, and face-tracked clips
 are a little softer (cropped from 720p). `probe` and `check` say which mode is active. To
@@ -282,6 +344,52 @@ The LLM modes use any OpenAI-compatible endpoint through plain HTTP; set `ai.mod
 `ai.base_url` in `clipper.yaml` to use another model or a local server (Ollama, LM Studio).
 Step by step: `prepare`, `transcript`, `select`, `render`. See `clipper_cli.py --help`.
 
+## Analytics import (which clips actually performed)
+
+Export your analytics from the platform yourself, then import the file. Clipsmith never logs
+in to, scrapes, or calls the API of TikTok, YouTube or Instagram; it only reads the file you
+give it.
+
+```
+python3 "<plugin>/scripts/clipper_cli.py" analytics import "~/Downloads/Table data.csv"
+python3 "<plugin>/scripts/clipper_cli.py" analytics link yt-1a2b3c4d "clips-output/<video>/clips/03_title.mp4"
+python3 "<plugin>/scripts/clipper_cli.py" analytics report
+```
+
+Each row is matched to one of your rendered clips by its caption or title (fuzzy, against
+`clips.json` and `post_queue.csv` in every folder under `./clips-output`, or `--root`), with
+the posting date as a tie-breaker. Rows it can't match with confidence are listed with an ID
+for `analytics link`. `analytics report` shows the top and bottom clips on each platform and
+which clip features (length, seconds tightened, joined parts, reframe mode, signal-map
+features) go with completion rate and shares per view. It says "not enough data" below 30
+posts (`analytics.min_samples`).
+
+| Platform | Where to export | Columns read (first match wins) |
+|---|---|---|
+| YouTube | Studio > Analytics > Advanced mode > Content > Export current view > CSV (a .zip; import the .zip or the `Table data.csv` inside) | `Content` (video ID), `Video title`, `Video publish time`, `Duration`, `Views`, `Average view duration`, `Average percentage viewed (%)`, `Likes`, `Shares`, `Comments added`, `Subscribers gained` |
+| TikTok | TikTok Studio (desktop) > Analytics > Content > Export (CSV or XLSX), or the `user_data_tiktok.json` from "Download your data" (likes only) | `Video title` / `Video name`, `Video link`, `Post time`, `Video views` / `Total views`, `Average watch time`, `Watched full video`, `Likes`, `Shares`, `Comments`, `New followers`, `Saves` |
+| Instagram | Meta Business Suite > Insights > Content > Export data (CSV) | `Post ID`, `Description`, `Publish time`, `Permalink`, `Duration (sec)`, `Views` / `Plays` / `Impressions`, `Reach`, `Likes`, `Shares`, `Comments`, `Follows`, `Saves` |
+
+These column names come from the platforms' help pages and third-party guides, not from
+verified export files, and the platforms rename columns often. The platform is detected from
+the headers (or use `--platform`). If a column isn't found, the error lists the columns in your
+file; map them in `clipper.yaml`:
+
+```yaml
+analytics:
+  columns:
+    tiktok:
+      views: "Video Views"
+      completion_rate: ["Watched full video", "Full watch rate"]
+```
+
+**What is stored, and where:** one record per imported post in
+`<data folder>/profile/analytics.json` (macOS `~/Library/Application Support/ai-clipper`,
+Windows `%LOCALAPPDATA%\ai-clipper`, Linux `~/.local/share/ai-clipper`): the post's title,
+link, publish time and metrics, the matched clip's file and folder, and that clip's features.
+Nothing leaves your computer. To start over, delete that file. Set `analytics.store` to keep a
+separate file per project.
+
 ## Why Clipsmith never posts for you
 
 Clipsmith does **not** upload, post, log into accounts, or drive a browser, and it won't.
@@ -315,6 +423,13 @@ Use `captions: {preset: minimal}` in `clipper.yaml` for smaller mixed-case text
 with a thin outline. Choose `boxed` for a semi-transparent background or
 `bold` for the existing defaults. Explicit caption settings, such as
 `captions: {preset: boxed, font_size: 58}`, take precedence over the preset.
+
+To color the important words differently from the rest, set
+`captions: {keyword_color: "#00E5FF", keywords: [money, free]}`: numbers and
+the listed words (whole words, case-insensitive) get `keyword_color`, while
+the word being spoken still gets the karaoke `highlight_color`. Empty
+`keyword_color` (the default) turns the feature off, so existing captions
+look exactly as before.
 
 ## Troubleshooting
 
