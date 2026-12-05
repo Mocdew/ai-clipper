@@ -263,6 +263,25 @@ platform's own captions. If you'd rather not have captions burned into the video
 say *"no captions on the video"* or pass `--no-burn` (`captions: {burn: false}` in
 `clipper.yaml`); the `.srt` is still written.
 
+### Learning your taste from review edits
+
+When you approve, reject or adjust clips in the review editor, Clipsmith learns from it,
+on your computer only:
+
+- new clips' start/end are moved by your typical adjustment before they snap to sentences
+  (at most 1.5 s, and only after at least 3 reviewed clips);
+- when Claude (or `--ai groq|gemini|openai`) picks moments, it sees a short *"This user's
+  taste"* note: the clip length you approve, your most common reject reasons, and a few
+  approved and rejected clips (title + first line + reason).
+
+**What is stored and where:** every editor save is appended to `edits.jsonl` in the clip
+folder and to `profile/edits.jsonl` in Clipsmith's data folder (see *Where things live*
+below), and summed up in `profile/preferences.json`. That is clip titles, first lines, your
+reasons and notes, times, the video's title and link/path, and a few numbers about each clip.
+Nothing is uploaded. `clipper_cli.py profile --show` prints it; `profile --reset` deletes
+the profile (the per-folder `edits.jsonl` files stay). Turn it off with `taste: {enabled:
+false}` in `clipper.yaml`.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:
@@ -469,6 +488,7 @@ python3 tests/test_caches.py       # fast unit tests
 python3 tests/test_bench.py        # benchmark metric unit tests
 python3 tests/test_signals.py      # signal map unit tests (pitch, speech rate, marks)
 python3 tests/test_review.py       # review editor API + local server unit tests
+python3 tests/test_taste.py        # learning from review edits (profile, prompt section)
 python3 tests/test_cold_open.py    # cold open + loop ending unit tests
 python3 tests/e2e_test.py          # run with the venv python, see the file header
 ```

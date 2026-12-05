@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Learning from review edits: each save in the review editor also records the clip's
+  features (length, parts, cold open / loop, words per second, first line, hook question /
+  number, judge rubric when present, signal-map averages); `edits.jsonl` is now format v2.
+  The edits are aggregated across runs into `<data folder>/profile/preferences.json`
+  (typical start/end adjustment, approved length, reject reasons per niche, 10-20 short
+  examples). `snap_moments` applies the typical adjustment as a prior (capped at ±1.5 s, not
+  to hand-set times), and `transcript` and the LLM prompt get a "This user's taste" section.
+  New `profile [--show|--reset]` command and `taste:` settings. Everything stays local; the
+  benchmark ignores the profile.
 - Review editor: `clipper_cli.py review <folder> [--port 0] [--no-open]` serves `review.html`
   from a local server (127.0.0.1 only, secret token in the link) and turns it into an editor:
   nudge start/end (±0.5 s / ±2 s, or click a transcript word), snap to sentence, adjust or

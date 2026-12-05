@@ -66,4 +66,5 @@ jobs:
           "$VPY" tests/test_export_formats.py
           "$VPY" tests/test_analytics.py
           "$VPY" tests/test_review.py
+          "$VPY" tests/test_taste.py
           "$VPY" tests/e2e_test.py --lite

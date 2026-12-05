@@ -220,6 +220,10 @@ def cmd_transcript(a) -> int:
             print("# BANNED WORDS: " + ", ".join(camp["banned_words"]))
         if a.rules:
             print("#\n" + "\n".join("# " + r for r in selection_rules(cfg).splitlines()))
+        from .taste import load, taste_section
+        taste = taste_section(load(cfg), cfg.get("niche"))
+        if taste:
+            print("#\n" + "\n".join("# " + r for r in taste.splitlines()))
         print("# Times are seconds in the video as [mm:ss] / [h:mm:ss]. " + MARKS_LEGEND + ".")
     for i in idx:
         ch = chunks[i]
@@ -247,7 +251,12 @@ def _finish_render(f: Path, moments: list[dict], cfg: dict, a, extra_warn: list[
         raise ClipperError("No transcript.json in the folder. Run prepare first.")
     words = all_words(trans)
     n = getattr(a, "clips", None)
-    clean, warns = snap_moments(moments, words, cfg, meta["window"], n=n)
+    from .taste import trim_prior
+    prior = trim_prior(cfg)
+    if any(prior):
+        log(f"Using your typical trim from earlier review edits: start {prior[0]:+.1f}s, end {prior[1]:+.1f}s "
+            "(see `profile --show`).")
+    clean, warns = snap_moments(moments, words, cfg, meta["window"], n=n, prior=prior)
     warns = (extra_warn or []) + warns
     for w in warns:
         log("WARNING: " + w)
@@ -363,10 +372,36 @@ def cmd_review(a) -> int:
     return 0
 
 
+def cmd_profile(a) -> int:
+    from . import taste
+    cfg = _cfg(a)
+    if a.reset:
+        gone = taste.reset()
+        print(f"Deleted your taste profile ({len(gone)} file(s) in {taste.profile_dir()})." if gone
+              else f"No taste profile to delete ({taste.profile_dir()}).")
+        print("The edits.jsonl files inside your clip folders were left alone.")
+        return 0
+    if not taste.log_path().exists():
+        print(f"No review edits recorded yet ({taste.log_path()}). Use the review editor "
+              "(`review <folder>`) to approve, reject or adjust clips.")
+        return 0
+    prof = taste.build(cfg)
+    print(f"Taste profile: {taste.prefs_path()}")
+    print(taste.summary_text(prof))
+    if not taste.pcfg(cfg)["enabled"]:
+        print("Learning is OFF (taste.enabled: false): nothing new is recorded or used.")
+    section = taste.taste_section(prof, cfg.get("niche"))
+    if section:
+        print("\nWhat the AI sees when picking moments:\n" + section)
+    return 0
+
+
 def cmd_bench(a) -> int:
     from .bench import compare_results, default_cases_dir, describe_picks, format_compare, format_table, \
         results_path, run_bench
     cfg = _cfg(a)
+    # The benchmark measures selection itself: one user's learned taste must not change it.
+    cfg["taste"] = {**(cfg.get("taste") or {}), "enabled": False}
     cases = Path(a.cases).expanduser().resolve() if a.cases else default_cases_dir()
     work = Path(a.work).expanduser().resolve() if a.work else cases.parent / ".work"
     mode = (a.ai or (cfg.get("ai") or {}).get("provider") or "heuristic").lower()
@@ -559,6 +594,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="port on 127.0.0.1 (default: review.port, 0 = any free port)")
     p.add_argument("--no-open", action="store_true", help="don't open the browser, just print the link")
     p.set_defaults(func=cmd_review)
+
+    p = sub.add_parser("profile", help="show or reset what Clipsmith learned from your review edits")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--show", action="store_true", help="print the profile (the default)")
+    g.add_argument("--reset", action="store_true", help="delete the profile and its edit log")
+    p.set_defaults(func=cmd_profile)
 
     p = sub.add_parser("bench", help="score moment selection against hand-picked moments (bench/cases)")
     p.add_argument("--cases", help="folder of benchmark cases (default bench/cases)")
