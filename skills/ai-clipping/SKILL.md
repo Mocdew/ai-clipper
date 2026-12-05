@@ -89,7 +89,8 @@ Add `--force` only to redo everything.
 ## Step 2: you pick the moments
 
 1. `CLI transcript "<folder>" --rules [--campaign ..]` prints a header (duration, chunk
-   count, clip length limits, campaign brief and banned words), the selection rules, and
+   count, clip length limits, campaign brief, banned words, and `# SPELL EXACTLY:` names from
+   the glossary), the selection rules, and
    chunk 1..N of `[mm:ss] text` lines. Marks: `🔊 LOUD` loudness peak, `😂 LAUGH` laughter,
    `👏 APPLAUSE` applause or cheering, `⚡ FAST` unusually fast talking, `↑ PITCH` a raised
    voice, `✂ CUT` a camera/scene cut. They are clues, not verdicts: the words still decide.
@@ -119,7 +120,8 @@ Add `--force` only to redo everything.
 - **Captions:** 3 distinct variants per clip, each with a different wording and angle
   (e.g. curiosity hook / bold quote or claim / question to the viewer). Short, natural,
   no clickbait lies. Don't add hashtags or @mentions: the campaign's required mentions and
-  hashtags are added automatically, rotated per platform.
+  hashtags are added automatically, rotated per platform. Spell names in titles and captions
+  exactly as the `# SPELL EXACTLY:` header line does.
 
 3. Write `<folder>/moments.json` (Write tool), best first:
 
@@ -191,6 +193,13 @@ If a column isn't recognised, the error lists the file's columns: suggest an
 ## Campaigns
 If the user wants to save a campaign brief (required mentions, hashtags, banned words),
 read `${CLAUDE_PLUGIN_ROOT}/commands/campaign.md` and follow it.
+
+## Names spelled wrong in the captions
+If the user says a name is misspelled in the captions (e.g. "Clip Smith" instead of
+"Clipsmith"), add it to `glossary:` in the campaign file (or `./clipper.yaml` without a
+campaign), or a `replace:` entry for a specific mistake (`"mister beast": "MrBeast"`), then
+run `render` again. No new transcription is needed: the fixes apply when the transcript is
+read. (The next `prepare` of a new video also gives the names to Whisper as a hint.)
 
 ## Standalone (no Claude)
 Users can also run `CLI run "<source>" --clips 5 --ai heuristic` (or `--ai groq|gemini|openai`

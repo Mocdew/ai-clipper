@@ -173,6 +173,24 @@ has a `segments` list:
 {"start": 760.0, "end": 861.0, "segments": [[760.0, 776.5], [845.0, 861.0]], "title": "...", ...}
 ```
 
+### Names spelled right in the captions
+
+Whisper often misspells names: "Clip Smith", "mister beast". List the names in
+`clipper.yaml` or a campaign file and the captions spell them exactly:
+
+```yaml
+glossary: ["Clipsmith", "MrBeast", "Acme Pod"]
+replace:
+  "mister beast": "MrBeast"   # a known mistake -> what to write instead
+```
+
+Names are matched ignoring case, spaces and punctuation ("clip smith" -> "Clipsmith"), and
+names of 6 or more letters also when 1-2 letters are off ("Klipsmith"). Everyday words like
+"strip" or "motion" are never changed. The fixes apply whenever the transcript is read, so
+adding a name only needs a new `render`, not a new transcription. The names are also given
+to Whisper as a hint during `prepare` (changing them makes the next `prepare` transcribe
+again). `/ai-clipper:campaign` asks for these names.
+
 ### Finding the facecam box numbers (split mode)
 
 Boxes are `[left, top, width, height]` as fractions of the frame (0 to 1). The easy way:

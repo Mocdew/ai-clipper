@@ -70,6 +70,21 @@ whisper_device: auto
 language:
 
 # ---------------------------------------------------------------------
+# Names to spell right (glossary)
+# ---------------------------------------------------------------------
+# Whisper often misspells names ("Clip Smith", "mister beast"). List them
+# here or in a campaign file (a campaign's names add to these) and the
+# captions spell them exactly. Names are matched ignoring case, spaces and
+# punctuation, and names of 6+ letters also when Whisper got 1-2 letters
+# wrong; everyday words ("strip", "motion") are never changed.
+# The names are also given to Whisper as a hint while it transcribes, so
+# changing them makes the next `prepare` transcribe again. Rendering and
+# the transcript command apply the fixes without transcribing again.
+glossary: []    # e.g. ["Clipsmith", "MrBeast", "Acme Pod"]
+# Known mistakes and what to write instead (whole words, any case).
+replace: {}     # e.g. {"mister beast": "MrBeast", "chat gbt": "ChatGPT"}
+
+# ---------------------------------------------------------------------
 # Vertical framing (1080x1920, 30 fps)
 # ---------------------------------------------------------------------
 # face  = follow the speaker's face (best for podcasts / interviews)
