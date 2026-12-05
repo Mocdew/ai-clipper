@@ -518,6 +518,74 @@ def cmd_bench(a) -> int:
     return 0
 
 
+def _clip_seconds(path: Path) -> float:
+    import cv2
+    cap = cv2.VideoCapture(str(path))
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 0
+        n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    finally:
+        cap.release()
+    if fps <= 0 or n <= 0:
+        raise ClipperError(f"Can't read {path} as a video.")
+    return n / fps
+
+
+def cmd_frames(a) -> int:
+    from .frames import make_sheets, parse_ranges
+    from .util import slugify
+    f = _folder(a.folder)
+    meta = read_json(f / "meta.json")
+    hours = (meta.get("window") or [0, 0])[1] >= 3600
+    if not (a.ids or a.at or a.clip):
+        raise ClipperError("Say what to look at: --ids 3,7 (from candidates.json), --at 12:30 or 12:30-13:05, "
+                           "or --clip clips/01_name.mp4.")
+    jobs = []
+    for clip in a.clip or []:
+        p = Path(clip).expanduser()
+        if not p.is_absolute() and not p.exists():
+            p = f / clip
+        if not p.exists():
+            raise ClipperError(f"No clip at {clip} (paths are relative to the current folder or {f}).")
+        jobs.append({"name": "clip_" + slugify(p.stem, 60), "video": p.resolve(), "start": 0.0,
+                     "end": _clip_seconds(p), "label": p.name})
+    if a.ids or a.at:
+        video = meta.get("video")
+        if not video or not Path(video).exists():
+            raise ClipperError("This folder has no source video to look at (it may have been moved or deleted, "
+                               "or only the audio was downloaded). Use --clip on a rendered clip instead.")
+        if a.ids:
+            cj = read_json(f / "candidates.json")
+            if not cj:
+                raise ClipperError(f"No candidates.json in {f}. Run `candidates` first, or use --at.")
+            by_id = {c["id"]: c for c in cj.get("candidates") or []}
+            try:
+                ids = [int(x.strip().lstrip("#")) for x in a.ids.split(",") if x.strip()]
+            except ValueError:
+                raise ClipperError(f"--ids takes candidate numbers like 3,7,12 (got '{a.ids}').")
+            missing = [i for i in ids if i not in by_id]
+            if missing:
+                raise ClipperError(f"No candidate {', '.join(map(str, missing))} in candidates.json "
+                                   f"(it has 1-{len(by_id)}).")
+            for i in ids:
+                c = by_id[i]
+                jobs.append({"name": f"cand_{i}", "video": video, "start": c["start"], "end": c["end"],
+                             "label": f"#{i}", "hours": hours})
+        if a.at:
+            for s, e in parse_ranges(a.at):
+                jobs.append({"name": f"at_{int(s)}-{int(e)}", "video": video, "start": s, "end": e,
+                             "label": "", "hours": hours})
+    results = make_sheets(f, jobs, force=a.force)
+    for j, r in zip(jobs, results):
+        note = " (cached)" if r.get("cached") else ""
+        dark = sum(r.get("black") or [])
+        warn = f"  WARNING: {dark} of {len(r['times'])} frames are black" if dark else ""
+        print(f"{j['label'] or j['name']}: {r['path']}  {r['size'][0]}x{r['size'][1]}, frames at "
+              + ", ".join(fmt_time(t, hours) for t in r["times"]) + note + warn)
+    print("Open each sheet with your image viewer / Read tool. 6 frames per sheet, left to right, top to bottom.")
+    return 0
+
+
 def cmd_frame(a) -> int:
     import cv2
     f = _folder(a.folder)
@@ -733,6 +801,14 @@ def build_parser() -> argparse.ArgumentParser:
     q = asub.add_parser("report", help="top and bottom clips, and which features go with retention and shares")
     q.add_argument("--top", type=int, default=5, help="how many top/bottom clips to show (default 5)")
     q.set_defaults(func=cmd_analytics_report)
+
+    p = sub.add_parser("frames", help="contact sheets (6 frames, 3x2) of candidates, times or rendered clips")
+    p.add_argument("folder")
+    p.add_argument("--ids", help="candidate ids from candidates.json, e.g. 3,7,12")
+    p.add_argument("--at", help="times or ranges, e.g. 12:30,45:10-46:00 (a single time = 30 s around it)")
+    p.add_argument("--clip", action="append", help="a rendered clip, e.g. clips/01_name.mp4 (repeatable)")
+    p.add_argument("--force", action="store_true", help="redo cached sheets")
+    p.set_defaults(func=cmd_frames)
 
     p = sub.add_parser("frame", help="save a screenshot with a grid (to find split-screen boxes)")
     p.add_argument("folder")

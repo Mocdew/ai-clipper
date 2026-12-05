@@ -5,6 +5,11 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- New `frames` command: contact sheets for the AI to look at. `--ids 3,7` (from
+  `candidates.json`), `--at 12:30,45:10-46:00` or `--clip clips/01_x.mp4` saves
+  `<folder>/frames/<name>.jpg` with 6 timestamped frames in a 3x2 grid (max 1600 px wide,
+  JPEG quality 80), cached in `frames/index.json`, and warns about black frames. The skill
+  looks at the sheets of its top candidates before scoring them.
 - Judge + critic selection. Standalone LLM modes (`--ai groq|gemini|openai`) now score the
   candidate shortlist with a rubric (hook, standalone, payoff, emotion, brief fit; weighted
   total), break close scores with pairwise comparisons asked in both orders (a win counts only

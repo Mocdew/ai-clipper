@@ -323,6 +323,15 @@ with a small local embedding model ([all-MiniLM-L6-v2](https://huggingface.co/se
 Apache-2.0, 23 MB, downloaded once with a checksum; word overlap is used instead in lite mode
 or if it can't load). Set `candidates.topic_model` in `clipper.yaml` to change this.
 
+### Letting Claude see the video
+
+`clipper_cli.py frames "<folder>" --ids 3,7,12` (candidate ids), `--at 12:30,45:10-46:00`
+(times or ranges) or `--clip clips/01_name.mp4` (a rendered clip) saves small contact sheets
+in `<folder>/frames/`: 6 frames spread across the window in a 3x2 grid, each labelled with its
+time, at most 1600 px wide. Claude looks at the sheets of its best candidates and marks down
+black or static screens, slideshows, other people's watermarks, an empty frame where the
+speaker should be, or gameplay where nothing happens. Sheets are cached.
+
 ## Signal map
 
 While preparing, Clipsmith also writes `signals.json` in the clip folder: per-second talking
