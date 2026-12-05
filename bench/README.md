@@ -16,7 +16,7 @@ python3 scripts/clipper_cli.py bench --compare bench/.work/results-20261201-1200
 |---|---|
 | `--cases DIR` | folder of cases (default `bench/cases`) |
 | `--work DIR` | where prepared cases and results go (default `bench/.work`) |
-| `--ai MODE` | `heuristic`, `groq`, `gemini`, `openai`, or `file` |
+| `--ai MODE` | `heuristic`, `groq`, `gemini`, `openai`, `file`, or `candidates` (scores the unsnapped candidate shortlist: use a large `--k` such as 30 and read its recall, the ceiling for anything that judges the list) |
 | `--k N` | score the top N picks per case (default 5) |
 | `--moments-dir DIR` | with `--ai file`: folder of `<case>.json` or `<case>/moments.json` |
 | `--compare OLD.json` | print the change against an earlier results file; regressions are marked |

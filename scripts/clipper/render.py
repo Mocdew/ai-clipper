@@ -9,6 +9,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
+from . import faces
 from . import punch as punch_mod
 from .accounts import account_dir, account_moment
 from .captions import headline_ass, write_ass, write_srt
@@ -223,7 +224,7 @@ def join_filter(groups: list[list[tuple[float, float]]], fps: int) -> str:
         for k, (a, b) in enumerate(g):
             v_in = f"{vin}_{k}" if len(g) > 1 else vin
             a_in = f"{ain}_{k}" if len(g) > 1 else ain
-            s0, s1, ln = a - base, b - base, b - a
+            s0, ln = a - base, b - a
             # Video by frame number (exact after fps=), audio to the microsecond.
             f0 = round(s0 * fps)
             f1 = f0 + max(1, round(ln * fps))
@@ -243,11 +244,29 @@ def _zoompan(label_in: str, w: int, h: int, punches: list[float], base: float, f
             f"s={w}x{h}:fps={fps}[{label_out}]")
 
 
+def two_shot_chains(src: str, single: str, spans: list[dict], out_w: int, out_h: int, label_out: str) -> list[str]:
+    """Overlay stacked two-face panels (top/bottom, from faces.plan_faces) on the `single`
+    face crop during each span. `src` is a copy of the source stream for the panels."""
+    top_h = _even(out_h / 2)
+    chains = [f"[{src}]split={2 * len(spans)}" + "".join(f"[tp{j}]" for j in range(2 * len(spans)))]
+    last = single
+    for j, sp in enumerate(spans):
+        (xa, ya, wa, ha), (xb, yb, wb, hb) = sp["boxes"]
+        chains.append(f"[tp{2 * j}]crop={wa}:{ha}:{xa}:{ya},scale={out_w}:{top_h},setsar=1[ta{j}]")
+        chains.append(f"[tp{2 * j + 1}]crop={wb}:{hb}:{xb}:{yb},scale={out_w}:{out_h - top_h},setsar=1[tb{j}]")
+        chains.append(f"[ta{j}][tb{j}]vstack=inputs=2[two{j}]")
+        nxt = label_out if j == len(spans) - 1 else f"ov{j}"
+        chains.append(f"[{last}][two{j}]overlay=0:0:enable='between(t,{sp['start']:.3f},{sp['end']:.3f})'[{nxt}]")
+        last = nxt
+    return chains
+
+
 def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop_x_expr: str | None,
                  ass_name: str | None, fps: int, src: str = "0:v",
                  out_w: int = OUT_W, out_h: int = OUT_H, punches: list[float] | None = None,
-                 look: str | None = None) -> str:
+                 two_shot: list[dict] | None = None, look: str | None = None) -> str:
     """The reframe + zoom + punch-ins + captions filtergraph, ending in [v] at out_w x out_h.
+    Face mode can stack two faces during `two_shot` spans (speaker-aware framing).
     `look` is an extra filter (a per-account colour shift) put in before the captions."""
     chains = []
     if punches:
@@ -257,8 +276,13 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
     if mode == "face":
         crop_h = src_h
         crop_w = face_crop_w(src_w, src_h, out_w, out_h)
+        if two_shot:
+            chains.append(f"[{src}]split=2[fsrc][tsrc]")
+            src = "fsrc"
         chains.append(f"[{src}]crop={crop_w}:{crop_h}:x={crop_x_expr or (src_w - crop_w) // 2}:y=0,"
-                      f"scale={out_w}:{out_h},setsar=1[base]")
+                      f"scale={out_w}:{out_h},setsar=1[{'single' if two_shot else 'base'}]")
+        if two_shot:
+            chains += two_shot_chains("tsrc", "single", two_shot, out_w, out_h, "base")
     elif mode == "blur":
         strength = int(cfg.get("blur_strength", 25))
         chains.append(f"[{src}]split=2[bgsrc][fgsrc]")
@@ -275,9 +299,9 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
         bot_h = out_h - top_h
 
         def box(b):
-            l, t, w, h = [float(v) for v in b]
-            w, h = max(0.02, min(1 - l, w)), max(0.02, min(1 - t, h))
-            return (_even(src_w * w), _even(src_h * h), int(src_w * l), int(src_h * t))
+            left, t, w, h = [float(v) for v in b]
+            w, h = max(0.02, min(1 - left, w)), max(0.02, min(1 - t, h))
+            return (_even(src_w * w), _even(src_h * h), int(src_w * left), int(src_h * t))
 
         fw, fh, fx, fy = box(sp.get("facecam_box", [0, 0, 0.25, 0.3]))
         gw, gh, gx, gy = box(sp.get("gameplay_box", [0, 0, 1, 1]))
@@ -315,7 +339,7 @@ RENDER_VERSION = 2
 
 
 def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
-                       loop: bool = False, punches: list[float] | None = None,
+                       loop: bool = False, punches: list[float] | None = None, face_key: str | None = None,
                        extra: dict | None = None) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
@@ -339,6 +363,8 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
+    if face_key:  # speaker-aware face framing: detector version + the clip's speaker labels
+        key["face_engine"] = face_key
     if loop:  # loop endings fade the sound in/out (left out otherwise: older caches stay valid)
         key["loop"] = True
     if punches:  # only when there are any, so clips without punch-ins keep their old key
@@ -436,7 +462,8 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                                  font_size=size, position_y=pos_y, play_res=(out_w, out_h),
                                  headline=head).read_text(encoding="utf-8")
         punches = punch_mod.punches_for(words, signals, keeps, dur, cfg)
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop, punches=punches,
+        face_key = faces.fingerprint_key(cfg, clip_words) if mode_cfg == "face" else None
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop, punches=punches, face_key=face_key,
                                 extra={"account": account, "look": look} if account else None)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
@@ -444,22 +471,37 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             mode, note = cached.get("reframe", mode_cfg), cached.get("reframe_note", "")
             log(f"[{i}/{len(moments)}] {out.name} exists with the same settings (cached)")
         else:
-            mode, note, crop_expr = mode_cfg, "", None
+            mode, note, crop_expr, two_shot = mode_cfg, "", None, None
             narrow = src_w / max(1, src_h) <= out_w / out_h + 0.01  # nothing to crop sideways
             if mode == "face" or (mode != "split" and narrow):
                 if narrow:
                     mode, note = "blur", f"source is already {cfg.get('aspect') or '9:16'} or narrower"
                 else:
-                    track = track_keeps(video, groups, src_w, src_h, cfg)
                     min_ratio = float((cfg.get("face") or {}).get("min_face_ratio", 0.3))
-                    if track["ratio"] < min_ratio:
-                        mode = "blur"
-                        note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
+                    crop_w = face_crop_w(src_w, src_h, out_w, out_h)
+                    plan = None
+                    if faces.engine(cfg) == "yunet":
+                        try:
+                            plan = faces.plan_clip(video, groups, clip_words, src_w, src_h, crop_w, dur,
+                                                   out_w, out_h, cfg)
+                        except Exception as e:  # never lose a clip over the smarter framing
+                            log(f"Face framing failed ({type(e).__name__}: {str(e)[:120]}); "
+                                "using the simple face detector.")
+                    if plan is not None:
+                        if plan["ratio"] < min_ratio:
+                            mode = "blur"
+                            note = f"faces in only {plan['ratio']:.0%} of frames -> blur fallback"
+                        else:
+                            crop_expr, two_shot, note = plan["expr"], plan["two_shot"], plan["note"]
                     else:
-                        crop_w = face_crop_w(src_w, src_h, out_w, out_h)
-                        crop_expr = face_crop_x_expr(track, src_w, crop_w, dur,
-                                                     float((cfg.get("face") or {}).get("min_shot_seconds", 2.0)))
-                        note = f"face tracked in {track['ratio']:.0%} of frames"
+                        track = track_keeps(video, groups, src_w, src_h, cfg)
+                        if track["ratio"] < min_ratio:
+                            mode = "blur"
+                            note = f"faces in only {track['ratio']:.0%} of frames -> blur fallback"
+                        else:
+                            crop_expr = face_crop_x_expr(track, src_w, crop_w, dur,
+                                                         float((cfg.get("face") or {}).get("min_shot_seconds", 2.0)))
+                            note = f"face tracked in {track['ratio']:.0%} of frames"
             if out.exists():
                 log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
             parts = len(groups) - (1 if co_dur else 0)
@@ -475,7 +517,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             if len(keeps) == 1:
                 inputs = ["-ss", f"{keeps[0][0]:.3f}", "-i", video, "-t", f"{dur:.3f}"]
                 fg = build_filter(mode, src_w, src_h, cfg, zoom, crop_expr, ass_name, fps,
-                                  out_w=out_w, out_h=out_h, punches=punches, look=look)
+                                  out_w=out_w, out_h=out_h, punches=punches, two_shot=two_shot, look=look)
                 amap = "0:a:0?"
             else:
                 # One input per segment (fast seek), then trim + join the kept pieces.
@@ -485,7 +527,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                 fg = join_filter(groups, fps) + ";" + build_filter(mode, src_w, src_h, cfg, zoom, crop_expr,
                                                                    ass_name, fps, src="cv",
                                                                    out_w=out_w, out_h=out_h, punches=punches,
-                                                                   look=look)
+                                                                   two_shot=two_shot, look=look)
                 amap = "[ca]"
             if loop:
                 # Loop ending: fade the sound in at the start and out over the short tail after

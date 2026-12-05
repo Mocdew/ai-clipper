@@ -66,11 +66,14 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
     platforms = (cfg.get("schedule") or {}).get("platforms") or ["tiktok", "instagram", "youtube"]
     # Per-account versions (accounts.py): each account has its own schedule, and its
     # caption variants start one further along, so the same clip reads differently.
+    # Clips rejected in the review page stay in clips.json but get no posts or post time.
+    posting = [c for c in clips if c.get("approved") is not False]
     accounts = list(dict.fromkeys(c["account"] for c in clips if c.get("account")))
     rows = []
     for a_i, acct in enumerate(accounts or [None]):
         group = [c for c in clips if c.get("account") == acct]
-        times = schedule_times(len(group), cfg)
+        live = [c for c in group if c.get("approved") is not False]
+        times = dict(zip(map(id, live), schedule_times(len(live), cfg)))
         for i, c in enumerate(group):
             rng = random.Random(f"{c['file']}-tags")
             c["posts"] = []
@@ -79,9 +82,11 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
                 tag_text, required = tags_for(i, platform, cfg, rng)
                 post = {"platform": platform, "caption": cap, "tags": tag_text}
                 c["posts"].append(post)
+                if id(c) not in times:
+                    continue
                 rows.append({"file": c["file"], "title": c["title"], "caption": cap,
                              "mentions_hashtags": tag_text, "platform": platform,
-                             "suggested_post_time": times[i], "account": acct or ""})
+                             "suggested_post_time": times[id(c)], "account": acct or ""})
             c["required_tags"] = required if platforms else []
     with open(folder / "post_queue.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=["file", "title", "caption", "mentions_hashtags", "platform",
@@ -90,7 +95,7 @@ def write_outputs(folder: Path, meta: dict, clips: list[dict], cfg: dict, warnin
         w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in rows)
 
     lines = [f"Clipsmith captions - {meta.get('title', '')}", "=" * 60, ""]
-    for c in clips:
+    for c in posting:
         when = " + ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a, b in (c.get("segments") or [[c["start"], c["end"]]]))
         acct = f"[{c['account']}]  " if c.get("account") else ""
         lines += [f"{acct}{c['file']}  |  {c['title']}  |  score {c['score']}  |  {when}", ""]
