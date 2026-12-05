@@ -156,6 +156,26 @@ tighten:
   protect_first_seconds: 0
 
 # ---------------------------------------------------------------------
+# Cold open and loop endings (both off unless you turn them on)
+# ---------------------------------------------------------------------
+# Cold open: the clip starts with its strongest line (2-6 seconds from
+# later in the clip), hard-cuts back to the beginning and then plays in
+# full, so that line is heard twice. The clip gets 2-6 s longer.
+#   auto = the AI may add one when the best line is more than 5 s in
+#   off  = never (any "cold_open" in moments.json is ignored)
+cold_open: off
+
+# Loop endings: for clips the AI marks with "loop": true, the end moves
+# (at most 3 s) to a sentence end followed by a pause, preferring endings
+# that lead back into the first line (a question, "and he said..."). The
+# usual 0.5 s of padding after the last word becomes 0.15 s (faded out)
+# and the padding before the first word 0.1 s, so when the video replays,
+# the last frame cuts cleanly into the first.
+#   auto = the AI may ask for a loop ending
+#   off  = never (any "loop" in moments.json is ignored)
+loop_endings: off
+
+# ---------------------------------------------------------------------
 # Anti-spam variation
 # ---------------------------------------------------------------------
 # Platforms flag accounts that post identical-looking templates. When on,

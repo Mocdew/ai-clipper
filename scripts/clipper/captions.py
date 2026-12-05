@@ -91,7 +91,7 @@ def group_lines(words: list[dict], per_line: int, pause: float) -> list[list[dic
     lines, cur = [], []
     for w in words:
         if cur and (len(cur) >= per_line or w["start"] - cur[-1]["end"] > pause
-                    or re.search(r"[.!?]$", cur[-1]["word"])):
+                    or re.search(r"[.!?]$", cur[-1]["word"]) or w.get("line_break")):
             lines.append(cur)
             cur = []
         cur.append(w)
@@ -234,7 +234,7 @@ def srt_cues(words: list[dict], clip_dur: float, width: int = SRT_LINE_CHARS) ->
             fits = len(wrap_srt([x["word"] for x in cur + [w]], width)) <= 2
             if (not fits or w["start"] - cur[-1]["end"] > SRT_PAUSE
                     or w["end"] - cur[0]["start"] > SRT_MAX_CUE
-                    or re.search(r"[.!?…]$", cur[-1]["word"])):
+                    or re.search(r"[.!?…]$", cur[-1]["word"]) or w.get("line_break")):
                 groups.append(cur)
                 cur = []
         cur.append(w)

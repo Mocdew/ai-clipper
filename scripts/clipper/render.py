@@ -10,10 +10,12 @@ import subprocess
 from pathlib import Path
 
 from .captions import write_ass, write_srt
+from .select import LOOP_TAIL
 from .tighten import FADE, kept_seconds, out_time, plan_keeps, remap_words
 from .util import ClipperError, _bin, log, need_ffmpeg, run_ffmpeg, slugify
 
 OUT_W, OUT_H = 1080, 1920  # the default (9:16) output size
+LOOP_FADE_IN = 0.03   # seconds of audio fade-in at the start of a clip with a loop ending
 
 # Output sizes for the `aspect` setting. Every one is 1080 wide.
 ASPECTS = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080)}
@@ -169,20 +171,22 @@ def face_crop_x_expr(track: dict, src_w: int, crop_w: int, dur: float, min_shot:
 
 def track_keeps(video: str, groups: list[list[tuple[float, float]]], src_w: int, src_h: int, cfg: dict) -> dict:
     """face_track over each segment, with sample times moved onto the clip timeline
-    (samples inside cut pieces are dropped)."""
+    (samples inside cut pieces are dropped). Groups may cover the same source time (a cold
+    open repeats a line), so each group is mapped on its own."""
     keeps = [k for g in groups for k in g]
     if len(keeps) == 1:
         return face_track(video, keeps[0][0], keeps[0][1], src_w, src_h, cfg)
-    xs, weighted, total = [], 0.0, 0.0
+    xs, weighted, total, offset = [], 0.0, 0.0, 0.0
     for g in groups:
         a, b = g[0][0], g[-1][1]
         tr = face_track(video, a, b, src_w, src_h, cfg)
         weighted += tr["ratio"] * (b - a)
         total += b - a
         for t_rel, x in tr["xs"]:
-            t = out_time(a + t_rel, keeps)
+            t = out_time(a + t_rel, g)
             if t is not None:
-                xs.append((t, x))
+                xs.append((offset + t, x))
+        offset += kept_seconds(g)
     return {"ratio": weighted / total if total else 0.0, "xs": sorted(xs)}
 
 
@@ -287,7 +291,8 @@ def build_filter(mode: str, src_w: int, src_h: int, cfg: dict, zoom: float, crop
 RENDER_VERSION = 2
 
 
-def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None) -> str:
+def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text: str | None,
+                       loop: bool = False) -> str:
     """Hash of everything that changes a clip's pixels or sound.
 
     Captions (words, style, size, position) are covered by the .ass text itself.
@@ -308,6 +313,8 @@ def render_fingerprint(meta: dict, keeps: list, cfg: dict, zoom: float, ass_text
         "video_cfg": {k: vcfg.get(k) for k in ("fps", "crf", "preset", "encoder", "audio_bitrate")},
         "ass": hashlib.sha256(ass_text.encode("utf-8")).hexdigest() if ass_text is not None else None,
     }
+    if loop:  # loop endings fade the sound in/out (left out otherwise: older caches stay valid)
+        key["loop"] = True
     blob = json.dumps(key, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -350,8 +357,10 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
         groups = [snap_keeps(g, fps) for g in plan_keeps(words, m, cfg)]
         keeps = [k for g in groups for k in g]
         dur = kept_seconds(keeps)
-        spans = m.get("segments") or [[m["start"], m["end"]]]
+        spans = (m.get("segments") or [[m["start"], m["end"]]]) + ([m["cold_open"]] if m.get("cold_open") else [])
         cut = sum(b - a for a, b in spans) - dur
+        co_dur = kept_seconds(groups[0]) if m.get("cold_open") else 0.0
+        loop = bool(m.get("loop"))
         zoom = 1.0 + rng.uniform(0, max(0.0, float(var.get("zoom_max", 1.04)) - 1.0)) if use_var else 1.0
         size = float(cap_cfg.get("font_size", 82))
         pos_y = float(cap_cfg.get("position_y", 0.70))
@@ -359,6 +368,11 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             size *= 1 + rng.uniform(-1, 1) * float(var.get("font_size_jitter", 0.08))
             pos_y += rng.uniform(-1, 1) * float(var.get("position_jitter", 0.03))
         clip_words = remap_words(words, keeps)  # on the clip timeline: same for .ass and .srt
+        if co_dur:
+            # The line after the cold open's hard cut always starts a new caption.
+            nxt = next((w for w in clip_words if w["start"] >= co_dur - 1e-3), None)
+            if nxt:
+                nxt["line_break"] = True
         # Always written (cheap), for the platforms' own caption upload.
         srt = write_srt(clips_dir / f"{name}.srt", clip_words, dur)
         ass_name = ass_text = None
@@ -367,7 +381,7 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
             ass_text = write_ass(work / ass_name, clip_words, 0.0, dur, cap_cfg,
                                  font_size=size, position_y=pos_y,
                                  play_res=(out_w, out_h)).read_text(encoding="utf-8")
-        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text)
+        fp = render_fingerprint(meta, keeps, cfg, zoom, ass_text, loop=loop)
         sidecar = work / f"{name}.render.json"
         cached = None if force else _cached_render(out, sidecar, fp)
         if cached:
@@ -392,7 +406,9 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                         note = f"face tracked in {track['ratio']:.0%} of frames"
             if out.exists():
                 log(f"[{i}/{len(moments)}] {out.name} settings changed; rendering again")
-            how = [mode] + ([note] if note else []) + ([f"{len(groups)} parts joined"] if len(groups) > 1 else []) \
+            parts = len(groups) - (1 if co_dur else 0)
+            how = [mode] + ([note] if note else []) + ([f"{parts} parts joined"] if parts > 1 else []) \
+                + ([f"cold open +{co_dur:.1f}s"] if co_dur else []) + (["loop ending"] if loop else []) \
                 + ([f"tightened -{cut:.1f}s"] if cut >= 0.05 else [])
             log(f"[{i}/{len(moments)}] Rendering {out.name} ({dur:.0f}s, {', '.join(how)})")
             if encoder is None:
@@ -413,6 +429,13 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                                                                    ass_name, fps, src="cv",
                                                                    out_w=out_w, out_h=out_h)
                 amap = "[ca]"
+            if loop:
+                # Loop ending: fade the sound in at the start and out over the short tail after
+                # the last word, so the replay from the last frame to the first doesn't click.
+                src_a = "[ca]" if amap == "[ca]" else f"[0:a:0]atrim=end={dur:.6f},asetpts=PTS-STARTPTS,"
+                fg += (f";{src_a}afade=t=in:d={LOOP_FADE_IN},"
+                       f"afade=t=out:st={max(0.0, dur - LOOP_TAIL):.6f}:d={LOOP_TAIL}[la]")
+                amap = "[la]"
 
             def encode(enc: str) -> None:
                 # Run with the work folder as cwd and the .ass name relative: avoids the
@@ -439,5 +462,6 @@ def render_clips(meta: dict, moments: list[dict], words: list[dict], folder: Pat
                         "width": out_w, "height": out_h, "reframe": mode, "reframe_note": note,
                         "duration": round(dur, 2), "source_seconds": round(dur + cut, 2),
                         "tightened_seconds": round(max(0.0, cut), 2),
+                        **({"cold_open_seconds": round(co_dur, 2)} if co_dur else {}),
                         "zoom": round(zoom, 3), "caption_size": round(size), "caption_y": round(pos_y, 3)})
     return results
