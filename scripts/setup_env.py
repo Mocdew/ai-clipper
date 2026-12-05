@@ -412,7 +412,11 @@ def create_venv(py: list[str], uv: str | None) -> bool:
 
 def installer(vpy: str, uv: str | None) -> list[str]:
     """Command prefix that installs packages into the venv: uv when available, else pip."""
-    return [uv, "pip", "install", "--python", vpy, "--quiet"] if uv else [vpy, "-m", "pip", "install", "-q"]
+    # --compile-bytecode: write .pyc files now, in parallel, like pip does (else the first
+    # import of each package after setup pays for it).
+    if uv:
+        return [uv, "pip", "install", "--python", vpy, "--quiet", "--compile-bytecode"]
+    return [vpy, "-m", "pip", "install", "-q"]
 
 
 def install_requirements(vpy: str, uv: str | None) -> bool:
