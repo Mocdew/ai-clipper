@@ -47,7 +47,7 @@ TEXT_FIELDS = ("post_id", "title", "url", "published", "post_duration")
 # Default header names per platform, most preferred first. Exports change and are localised,
 # so every list can be extended in clipper.yaml under analytics.columns. Matching ignores case
 # and surrounding spaces. These names come from the platforms' help pages and third-party guides,
-# not from verified sample files; see README "Analytics import".
+# not from verified sample files; see docs/GUIDE.md "Analytics import".
 COLUMNS = {
     # YouTube Studio > Analytics > Advanced mode > Content > Export current view > CSV
     # (a .zip with "Table data.csv"; its first data row is "Total").

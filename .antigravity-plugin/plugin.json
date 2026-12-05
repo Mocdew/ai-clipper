@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ai-clipper",
   "displayName": "Clipsmith",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Turn long videos (podcasts, interviews, stream VODs) into captioned 9:16 Shorts, Reels and TikToks in one command. Free and open source, runs locally, no watermark.",
   "logo": ".claude-plugin/icon.png",
   "author": {
