@@ -20,7 +20,9 @@ Give Clipsmith a podcast, interview or stream. It finds the best moments, turns 
 vertical clips, and adds captions that light up word by word. You get clips ready to post.
 
 - **Free and open source.** No subscription, no watermark, no API key.
-- **Runs on your own computer.** Your videos are never uploaded anywhere.
+- **Runs on your own computer.** Downloading, transcribing and editing all happen locally,
+  and your video files are never uploaded. Only the transcript (and sometimes a few still
+  frames) goes to the AI that picks the moments, and nothing at all in the no-AI mode.
 - **Works inside Claude Code**, Antigravity CLI and Gemini CLI, or on its own.
 
 *(Formerly AI Clipper. Install commands and settings are unchanged.)*
@@ -63,6 +65,10 @@ Your clips appear in a `clips-output` folder in the folder you ran it from.
 - **Several videos at once:** give it a `.txt` file with one link per line.
 - **Just part of a long stream:** say *"only 1:00:00 to 2:30:00"* and only that part is
   downloaded and processed.
+- **Multi-hour streams:** for videos over about 30 minutes it first shortlists the ~30
+  strongest moments from across the whole video, and the AI judges those.
+- **Know how long it'll take:** before downloading, it tells you the video's length and
+  roughly how long clipping will take.
 - **Say what you want in plain English:** *"45 seconds max"*, *"at least 30 seconds"*,
   *"gaming split screen, facecam is top right"*, *"blur"*, *"fast"*.
 
@@ -72,6 +78,7 @@ Your clips appear in a `clips-output` folder in the folder you ran it from.
 - **It hears the room.** Laughter, applause, raised voices and fast talking all help it
   find moments that land.
 - **It looks at the video too,** so it skips black screens, slideshows and boring frames.
+- **Clips stay on one topic.** Moments that change subject halfway through are passed over.
 - **The camera follows whoever is talking.** In a two-person podcast it switches between
   people, and during fast back-and-forth it shows both faces, one above the other.
 - **Streams with a facecam** get facecam on top, gameplay below.
@@ -79,7 +86,8 @@ Your clips appear in a `clips-output` folder in the folder you ran it from.
 - **Zoom punch-ins:** a quick zoom when someone gets loud, says something strong, or the
   room laughs.
 - **Joined moments:** when a question and its answer are far apart, one clip can join them.
-- **Even volume:** every clip is set to the loudness TikTok, Reels and Shorts expect.
+- **Even volume:** every clip is set to -16 LUFS, the loudness TikTok, Reels and Shorts
+  expect.
 
 ### Style it your way
 - **Caption styles:** bold (default), minimal or boxed, plus your own colours, and key words
@@ -110,7 +118,8 @@ Your clips appear in a `clips-output` folder in the folder you ran it from.
 - **Each clip is a little different** (caption variants, size, position, hashtag order) so
   posts don't get flagged as duplicates.
 - **Posting plan:** `post_queue.csv` lists each clip with its caption, hashtags and a
-  suggested posting time. Import it into a scheduler like Postiz or Buffer.
+  suggested posting time (choose how many posts a day and when under `schedule:`). Import
+  it into a scheduler like Postiz or Buffer.
 
 ### See what worked
 - **Import your analytics** from YouTube Studio, TikTok Studio or Meta Business Suite.
@@ -123,7 +132,7 @@ Your clips appear in a `clips-output` folder in the folder you ran it from.
 - **Lite mode for slow or older computers** turns on by itself, so your computer stays
   usable while clipping. You can also say *"lite mode"*.
 - **Re-runs are fast:** downloads, transcripts and finished clips are reused.
-- **Quick setup** (with uv), or use the **Docker image**.
+- **One-time setup** installs everything into its own folder, or run it with **Docker**.
 
 ## What you get
 
@@ -131,7 +140,7 @@ For each video, a folder in `clips-output/` with:
 
 | File | What it is |
 |---|---|
-| `clips/01_<title>.mp4`, ... | Your finished clips, captions included |
+| `clips/01_<title>.mp4`, ... | Your finished clips, captions included (1080x1920 at 30 fps by default) |
 | `clips/01_<title>.srt`, ... | The same captions as a subtitle file |
 | `review.html` | Double-click to watch every clip and check it before posting |
 | `post_queue.csv` | Caption, hashtags and posting time for each clip |
@@ -169,11 +178,12 @@ gemini extensions install https://github.com/Mocdew/ai-clipper
 
 Then ask *"set up Clipsmith"* once, and *"make 5 shorts from <link>"*.
 
-**Docker** (no AI agent needed):
+**Docker** (no AI agent needed). Build the image from this repo, then run it. The second
+`-v` keeps the Whisper model between runs, so it's only downloaded once:
 
 ```
 docker build -t clipsmith .
-docker run --rm -v "$PWD:/work" clipsmith run "<url>" --clips 5 --ai heuristic
+docker run --rm -v "$PWD:/work" -v clipsmith-models:/opt/clipsmith/models clipsmith run "<url>" --clips 5 --ai heuristic
 ```
 
 **Without an AI agent:** run `python3 scripts/clipper_cli.py run "<url>" --clips 5` with
@@ -207,6 +217,7 @@ Most things you can just ask for. To make a change stick, create a `clipper.yaml
 the folder you work from and add only the lines you want to change. For example:
 
 ```yaml
+niche: gaming            # what you clip: podcast, gaming, finance... (helps it pick)
 aspect: "4:5"            # feed-size clips
 headline:
   enabled: true          # hook headline on every clip

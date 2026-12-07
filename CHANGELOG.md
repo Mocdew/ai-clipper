@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- README: clearer wording on what is sent to the AI, Docker example keeps the Whisper model
+  between runs, and mentions of topic checks, the long-video shortlist, time estimates,
+  output size and `niche:`. The guide now explains `niche:`.
+
 ## [0.5.0] - 2026-12-05
 
 - README rewritten in plain language around what you can do; the detailed reference moved
