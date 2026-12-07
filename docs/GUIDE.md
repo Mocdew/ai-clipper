@@ -209,6 +209,10 @@ Defaults live in [`config.default.yaml`](../config.default.yaml), every setting 
 in plain English. To change one, create `clipper.yaml` in the folder you work from and copy
 just the lines you want to change. Campaign files override both.
 
+`niche:` (default `podcast`) says what kind of content you clip, for example `gaming`,
+`interview`, `finance`, `fitness`, `comedy` or `sports`. It's a hint for picking moments and
+for learning your taste; a campaign file can set its own.
+
 ### Long videos: a candidate shortlist
 
 For videos over about 30 minutes Claude doesn't read every line first. It runs
