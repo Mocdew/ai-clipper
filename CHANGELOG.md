@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Document how to start `prepare` in the background on Bash and PowerShell when the
+  output folder does not exist yet.
 - README: clearer wording on what is sent to the AI, Docker example keeps the Whisper model
   between runs, and mentions of topic checks, the long-video shortlist, time estimates,
   output size and `niche:`. The guide now explains `niche:`.

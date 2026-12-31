@@ -73,12 +73,39 @@ explaining each step in plain language, then come back here.
    video is over 1 hour and they didn't pick a model or range, suggest `--model base` or a
    time range, then continue with what they asked for (don't wait unless they asked you to).
    For a local file this is instant. For a `.txt` batch, probe prints one line per link.
-2. Run prepare **in the background** (Bash tool with `run_in_background: true`; in other
-   agents, your shell tool's background option, or on Mac/Linux append
-   `> "<folder>/prepare.out" 2>&1 &`) so it can't hit the command timeout:
+2. Run prepare **in the background** with your shell tool's background option
+   (`run_in_background: true` in Claude Code) to avoid a command timeout.
+
    `CLI prepare "<source>" --out "<folder from probe>" [--start ..] [--end ..] [--model ..] [--campaign ..] [--performance ..]`
-   For a batch `.txt`, run `CLI prepare "links.txt"` without `--out`; it prints one
-   `OUTPUT_FOLDER:` line per video and `BATCH_READY: [...]` at the end.
+
+   For a `.txt` list, run `CLI prepare "links.txt"` without `--out`. Redirect any batch
+   log to an existing directory. With one source, look for `READY:`. With multiple
+   sources, check `FAILED:` lines and use the successful folders in `BATCH_READY:`.
+
+   For a single video, use one of these commands if your tool has no background option.
+   Set `$cli` to the absolute path of `scripts/clipper_cli.py`, `$source` to the input and
+   `$folder` to the path from probe. Add any options chosen above to the prepare arguments.
+
+   **Create the folder before redirecting output.** Probe only prints the path, and the
+   shell opens the log before Python starts. Check `prepare.out` for the final `READY:` line.
+
+   **Bash (macOS/Linux)**
+
+   ```bash
+   mkdir -p "$folder" &&
+     python3 "$cli" prepare "$source" --out "$folder" > "$folder/prepare.out" 2>&1 &
+   ```
+
+   **PowerShell (Windows)** writes errors to a separate log.
+
+   ```powershell
+   New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+   $arguments = '"{0}" prepare "{1}" --out "{2}"' -f $cli, $source, $folder
+   $prepare = Start-Process -FilePath python -ArgumentList $arguments -WindowStyle Hidden -PassThru `
+     -RedirectStandardOutput (Join-Path $folder 'prepare.out') `
+     -RedirectStandardError (Join-Path $folder 'prepare.err')
+   ```
+
 3. While it runs, check progress with `CLI status "<folder>"` about once a minute and tell
    the user the stage and percentage (download -> transcribe -> speakers -> signals -> done).
    Don't spam.
